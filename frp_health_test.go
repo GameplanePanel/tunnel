@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -39,7 +38,7 @@ func TestFrpHealthIgnoresEmptyPortEntries(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer s.Close()
-			got := checkFrpHealth(context.Background(), s.Client(), s.URL, Config{BackingServicePort: tc.ports}, "token")
+			got := checkFrpHealth(t.Context(), s.Client(), s.URL, Config{BackingServicePort: tc.ports}, "token")
 			if got != tc.want {
 				t.Fatalf("checkFrpHealth(%q) = %+v, want %+v", tc.ports, got, tc.want)
 			}
