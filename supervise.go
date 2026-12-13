@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
-	"strings"
+	"os/exec"
 	"sync"
 	"time"
 )
@@ -81,24 +83,30 @@ func waitRelayRetry(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// isUnrecoverable reports whether an error is unrecoverable (e.g., bad config,
-// missing credentials) vs. transient (e.g., network failure, relay unavailable).
-// Heuristic: if the error looks like a permission/config issue, it's unrecoverable;
-// otherwise assume it's transient and worth retrying.
+// Exit codes a shell reports when it cannot run a command: 126 means the file
+// is not executable, 127 means it was not found.
+const (
+	exitCodeNotExecutable = 126
+	exitCodeNotFound      = 127
+)
+
+// isUnrecoverable reports whether an error is unrecoverable (bad relay binary
+// or permissions) rather than transient (network failure, relay unavailable).
+// It inspects the error chain, never the message text: the child exiting with
+// code 126 or 127 (*exec.ExitError), or a permission error (fs.ErrPermission),
+// for example from starting the relay binary. Everything else, including nil,
+// is treated as transient and retried.
 func isUnrecoverable(err error) bool {
 	if err == nil {
 		return false
 	}
-	errStr := err.Error()
-	// Exit code 126 or 127: permission denied or command not found (unrecoverable).
-	if strings.Contains(errStr, "exit status 126") || strings.Contains(errStr, "exit status 127") {
-		return true
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if code := exitErr.ExitCode(); code == exitCodeNotExecutable || code == exitCodeNotFound {
+			return true
+		}
 	}
-	// Permission denied reading credentials or config: unrecoverable.
-	if strings.Contains(errStr, "permission denied") {
-		return true
-	}
-	return false
+	return errors.Is(err, fs.ErrPermission)
 }
 
 const (

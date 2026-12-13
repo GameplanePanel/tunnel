@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -876,6 +878,16 @@ func TestExponentialBackoffNeverZeroAcrossLifetimeRetries(t *testing.T) {
 // isUnrecoverable tests
 // -----------------------------------------------------------------------
 
+func exitError(t *testing.T, code int) error {
+	t.Helper()
+	err := exec.CommandContext(t.Context(), "sh", "-c", fmt.Sprintf("exit %d", code)).Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("sh -c exit %d returned %v, want *exec.ExitError", code, err)
+	}
+	return err
+}
+
 func TestIsUnrecoverable(t *testing.T) {
 	tests := []struct {
 		name string
@@ -883,9 +895,11 @@ func TestIsUnrecoverable(t *testing.T) {
 		want bool
 	}{
 		{"nil", nil, false},
-		{"permission denied", errors.New("permission denied"), true},
-		{"exit 126", errors.New("exit status 126"), true},
-		{"exit 127", errors.New("exit status 127"), true},
+		{"permission denied", fmt.Errorf("start relay: %w", fs.ErrPermission), true},
+		{"exit 126", exitError(t, 126), true},
+		{"exit 127", exitError(t, 127), true},
+		{"exit 1", exitError(t, 1), false},
+		{"text that only mentions permission denied", errors.New("permission denied"), false},
 		{"network error", errors.New("dial: connection refused"), false},
 		{"generic", errors.New("something went wrong"), false},
 	}

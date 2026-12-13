@@ -155,7 +155,8 @@ func TestSupervisionBoundsCleanExitRetriesAndCancels(t *testing.T) {
 	if waitRelayRetry(ctx, time.Hour) {
 		t.Fatal("cancelled wait continued")
 	}
-	err = superviseRelay(context.Background(), &relayHealth{}, nil, func(context.Context) error { return errors.New("exit status 127") }, waitRelayRetry)
+	exit127 := exitError(t, 127) // real *exec.ExitError from `sh -c "exit 127"`
+	err = superviseRelay(context.Background(), &relayHealth{}, nil, func(context.Context) error { return exit127 }, waitRelayRetry)
 	if err == nil {
 		t.Fatal("unrecoverable child error was retried")
 	}

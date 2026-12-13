@@ -18,7 +18,7 @@ Relay client supervisor that configures and supervises frp/playit child processe
 4. Start and supervise frpc or playitd as child processes.
 5. For Tailscale, authenticate an embedded tsnet node, open advertised TCP/UDP listeners, and forward only to the GameServer's backing Service.
 6. On transient failure (exit code other than 126/127, not a permission error), apply exponential backoff (2^n seconds, capped at 300 seconds) and restart.
-7. On unrecoverable failure (exit code 126/127 or "permission denied" error), exit immediately.
+7. On unrecoverable failure (the child exits with code 126/127, or the error is a real permission error such as one from starting the relay binary; message text is never matched), exit immediately.
 8. Forward SIGTERM for graceful shutdown, waiting up to 10 seconds before SIGKILL.
 9. (Playit only) Poll playitd's IPC control socket for the assigned relay addresses and patch them into the GameServer's `status.tunnelEndpoints`, which the operator validates and merges into `status.endpoints` (see "Playit Address Reporting").
 10. Tailscale readiness requires an online tailnet identity with the requested hostname/tags and all forwarding listeners active. Invalid or denied tags remain not ready; there is no untagged fallback.
@@ -54,6 +54,7 @@ tunnel/
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
 ├── main_test.go            # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; run lifecycle
 ├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
+├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
 ├── playit_reporter_test.go # Fake playitd IPC server + httptest API server tests for the reporter
 ├── tailscale_test.go       # Registration configuration and readiness lifecycle
@@ -166,7 +167,7 @@ The disposable integration procedure in [tailscale-forwarding-integration.md](ht
 
 3. **Exponential backoff is capped, with no jitter.** On transient failure, retry delays follow 2^n seconds (1s, 2s, 4s, ..., 256s) capped at 300 seconds (5 minutes). No jitter is added because each pod runs a single replica against its own relay connection; jitter spreads out a thundering herd, not a singleton.
 
-4. **Exit codes 126/127 and permission errors are unrecoverable.** Exit code 126 (permission denied) and 127 (command not found) indicate misconfiguration, missing binaries, or permission issues. Any error message containing "permission denied" is treated as unrecoverable. All other exit codes trigger backoff retry.
+4. **Exit codes 126/127 and permission errors are unrecoverable.** Exit code 126 (permission denied) and 127 (command not found) indicate misconfiguration, missing binaries, or permission issues. The check reads the child's real exit code (`*exec.ExitError`) and the error chain (`errors.Is(err, fs.ErrPermission)`, e.g. from starting the relay binary), never the message text: an error that merely says "permission denied" or "exit status 126" is retried. A binary that does not exist (ENOENT) is also retried. All other exit codes trigger backoff retry.
 
 5. **SIGTERM is forwarded for graceful shutdown.** When the pod is terminated, SIGTERM is sent to the relay child process. The relay has 10 seconds (cmd.WaitDelay) to shut down cleanly before SIGKILL is sent. Relay logs (stdout/stderr) flow through the pod's container logs.
 
@@ -239,7 +240,7 @@ Capping at 300 seconds (5 minutes) prevents arbitrarily long waits. No jitter or
 
 ### Exit Code Classification
 
-- **Unrecoverable (fatal):** Exit code 126, 127, or any error message containing "permission denied". Pod logs the error and exits immediately.
+- **Unrecoverable (fatal):** The child exits with code 126 or 127, or the error chain holds a permission error (`fs.ErrPermission`). Message text is not inspected. Pod logs the error and exits immediately.
 - **Transient (retry):** All other exit codes and errors. Pod computes backoff delay, sleeps, and spawns the relay binary again.
 - **Graceful shutdown:** Context cancelled (e.g., pod termination). Pod sends SIGTERM to child, waits 10 seconds, then SIGKILL if needed. No retry.
 
@@ -288,12 +289,12 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Command building:** frp/playit tests check argv and fixed paths.
 - **Tailscale:** local socket regressions cover bidirectional TCP/UDP, peer isolation, shared session limits, idle eviction and shutdown. Lifecycle tests cover hostname/tag configuration, denied registration/tags, dual-stack listener creation, partial bind cleanup, online/offline readiness and hostname collisions. Operator tests verify protocol projection, readiness generation/probe requirements, unsupported protocols and EmptyDir/Recreate deployment wiring.
 - **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.
-- **Relay health and metrics** (`relay_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery` and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
+- **Relay health and metrics** (`relay_health_test.go`, `frp_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery`, `TestFrpHealthIgnoresEmptyPortEntries` (empty entries are skipped like the renderer, malformed ones stay unknown) and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
 - **Helpers** (`helpers_test.go`): table tests for `peerAddr`, `tailnetReady`, `checkTailnetHostname`, `tailnetHealthObservation`, the latency histogram buckets, the exact `writeMetrics` text, port parsing (`parseValidPort`, `parsePort`, `parsePortNumber`, `destinationPort`), `validFrpIdentity`, `splitFrpMapping` and the retry waits.
 - **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths. Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
 - **Tailnet retry health:** production and retry regressions share `tailnetRetryObserver`. Tests verify failed authentication, denied tags and listener failures never record a ready observation or reset escalation, and only continuous fresh health resets the delay.
 - **Tailscale retry recovery:** `TestTailnetRetryHealthRequiresContinuousConfirmation`, `TestTailnetRetryObserverConfirmedSessionClosesListeners`, and `TestTailnetFailedAttemptsCannotResetRetryEscalation` cover sustained health, short sessions, offline interruptions, stale observations, failed registration/listener setup, and cancellation with listener teardown. Observation times are explicit, so the one-minute reset contract does not require a wall-clock minute in CI.
-- **Error classification:** `TestIsUnrecoverable` verifies that exit codes 126/127 and "permission denied" errors are unrecoverable, and that other errors trigger retry.
+- **Error classification:** `TestIsUnrecoverable` uses real `*exec.ExitError` values (from `sh -c "exit N"`) and `fs.ErrPermission` to verify that exit codes 126/127 and permission errors are unrecoverable, and that exit 1, plain errors whose text only says "permission denied" and other errors trigger retry. `supervise_test.go` adds a real start-permission failure (non-executable file; skipped as root), a twice-wrapped exit 126, a missing binary (retried) and a plain error whose text says "exit status 126" (retried).
 - **Supervision lifecycle:** `TestRunContextCancellation`, `TestRunTransientFailureBacksOffThenCancels`, `TestRunRenderConfigFailure`, `TestRunReadCredentialsFailure`, `TestRunPlayitConfigDispatch` verify clean context cancellation, backoff retry, and error path handling.
 - **Playit address reporting** (`playit_reporter_test.go`): a fake playitd IPC server on a Unix socket speaks the v1.0.10 wire format. `TestQueryPlayitState*` cover running/starting/error lifecycles, skipped event frames, protocol errors (wrong IPC version, missing hello, service error, mismatched request id, blank frame), a missing socket and a context timeout. `TestParseBackingPorts` and `TestPlayitEndpoints*` cover the port-name mapping, the single-port fallback, portless addresses, dedup and the 32-entry cap. `TestKubeStatusPatcher*` and `TestNewInClusterStatusPatcher` run against an `httptest` TLS server and check the merge-patch path, headers, body and `null` clear. `TestRunPlayitReporter*` check backoff, patching only on change, the initial empty clear, and shutdown on context end.
 - **Process execution:** `TestRunCommandSuccess`, `TestRunCommandNonZeroExit`, `TestRunCommandStartError`, `TestRunCommandContextCancellation` verify command spawning, exit code propagation, and graceful SIGTERM shutdown with 10-second grace period.
@@ -340,6 +341,7 @@ during a blocked replacement join, and after recovery in the regression source.
 
 frpc's authenticated loopback API `/api/status` on 127.0.0.1:7400 must confirm
 every configured proxy is running without error, with the expected protocol.
+Empty `BACKING_SERVICE_PORT` entries (trailing, leading or doubled commas, whitespace-only) are ignored by both the config rendering and this health check through the shared `frpMappingEntries`; a malformed entry still yields an unknown observation, as does a value with no entries at all.
 The generated `user` is the GameServer UID, preserving advertised proxy names
 while making their wire identities unique. Heartbeat interval/timeout are 5/15
 seconds and multiplex keepalive is five seconds. frp and Playit Deployments use

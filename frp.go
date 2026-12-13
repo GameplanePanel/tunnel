@@ -60,11 +60,7 @@ transport.tcpMuxKeepaliveInterval = 5
 	// always TCP, is the fix for F-052: frp only worked before when a
 	// user's remotePort happened to equal the Service port and the game
 	// used TCP.
-	for _, entry := range strings.Split(cfg.BackingServicePort, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
+	for _, entry := range frpMappingEntries(cfg.BackingServicePort) {
 		mapping, ok := splitFrpMapping(entry)
 		if !ok {
 			return "", fmt.Errorf("invalid port mapping: %q", entry)
@@ -105,6 +101,20 @@ remotePort = %d
 type frpMapping struct {
 	name, protocol        string
 	localPort, remotePort string
+}
+
+// frpMappingEntries returns the comma-separated entries of raw with
+// surrounding whitespace trimmed and empty entries dropped. The frpc config
+// rendering and the health check both use it, so they agree on which entries
+// exist.
+func frpMappingEntries(raw string) []string {
+	var entries []string
+	for _, entry := range strings.Split(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
 }
 
 // splitFrpMapping splits one BACKING_SERVICE_PORT entry into its four fields.
@@ -211,7 +221,7 @@ func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, c
 	count := 0
 	allRegistered := true
 	connection := connUnavailable
-	for _, entry := range strings.Split(cfg.BackingServicePort, ",") {
+	for _, entry := range frpMappingEntries(cfg.BackingServicePort) {
 		mapping, ok := splitFrpMapping(entry)
 		if !ok {
 			return unknown
