@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,10 +61,9 @@ type backingPort struct {
 // parsePort parses a decimal TCP/UDP port number (1-65535).
 func parsePort(s string) (int32, bool) {
 	port, err := parseValidPort(s)
-	if err != nil {
+	if err != nil || port < 1 || port > math.MaxUint16 {
 		return 0, false
 	}
-	// parseValidPort guarantees 1..65535, so the narrowing cannot overflow.
 	return int32(port), true
 }
 
