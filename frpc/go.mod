@@ -1,6 +1,9 @@
 // Builds frpc from the pinned upstream frp release with newer
 // golang.org/x/net and golang.org/x/crypto than the upstream binaries ship
-// (spec 013 G2, T031). Not part of go.work; tunnel/Dockerfile.frp builds it.
+// (spec 013 G2, T031). A standalone module, not part of go.work and not built
+// by `go build ./...` in the tunnel module. Dockerfile.frp (at the root of this
+// repository, built from the Gameplane root where this repository is the
+// tunnel/ submodule) builds it into the frp image.
 module github.com/GameplanePanel/Gameplane/tunnel/frpc
 
 go 1.27.0

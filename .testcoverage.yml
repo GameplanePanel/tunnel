@@ -3,9 +3,13 @@
 #
 # The tunnel supervisor configures and supervises a third-party relay process
 # (frp, Tailscale, or playit). Tests cover env parsing, credential reading,
-# config file rendering per provider, backoff behavior, and context shutdown.
-# Child process spawning and relay operation are not unit-testable. Gate below
-# measured; ratchet up as coverage grows.
+# config file rendering per provider, command building, backoff and error
+# classification, the supervised attempt lifecycle, relay health and metrics,
+# the playit IPC client and address reporter (against a fake playitd and an
+# httptest API server), the Tailscale forwarder (real local TCP/UDP sockets
+# and a fake tailnet node), and the relay-load benchmark driver (loopback
+# echo). The frpc, playitd and tsnet binaries themselves, and a live tailnet,
+# are not unit-testable. Gate below measured; ratchet up as coverage grows.
 profile: coverage/unit.out
 github-action-output: false
 
