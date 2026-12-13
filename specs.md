@@ -54,6 +54,7 @@ tunnel/
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
 ├── main_test.go            # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; run lifecycle
 ├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
+├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
 ├── playit_reporter_test.go # Fake playitd IPC server + httptest API server tests for the reporter
 ├── tailscale_test.go       # Registration configuration and readiness lifecycle
@@ -288,7 +289,7 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Command building:** frp/playit tests check argv and fixed paths.
 - **Tailscale:** local socket regressions cover bidirectional TCP/UDP, peer isolation, shared session limits, idle eviction and shutdown. Lifecycle tests cover hostname/tag configuration, denied registration/tags, dual-stack listener creation, partial bind cleanup, online/offline readiness and hostname collisions. Operator tests verify protocol projection, readiness generation/probe requirements, unsupported protocols and EmptyDir/Recreate deployment wiring.
 - **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.
-- **Relay health and metrics** (`relay_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery` and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
+- **Relay health and metrics** (`relay_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery`, `TestFrpHealthIgnoresEmptyPortEntries` (`frp_health_test.go`: empty entries are skipped like the renderer, malformed ones stay unknown) and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
 - **Helpers** (`helpers_test.go`): table tests for `peerAddr`, `tailnetReady`, `checkTailnetHostname`, `tailnetHealthObservation`, the latency histogram buckets, the exact `writeMetrics` text, port parsing (`parseValidPort`, `parsePort`, `parsePortNumber`, `destinationPort`), `validFrpIdentity`, `splitFrpMapping` and the retry waits.
 - **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths. Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
 - **Tailnet retry health:** production and retry regressions share `tailnetRetryObserver`. Tests verify failed authentication, denied tags and listener failures never record a ready observation or reset escalation, and only continuous fresh health resets the delay.
@@ -340,6 +341,7 @@ during a blocked replacement join, and after recovery in the regression source.
 
 frpc's authenticated loopback API `/api/status` on 127.0.0.1:7400 must confirm
 every configured proxy is running without error, with the expected protocol.
+Empty `BACKING_SERVICE_PORT` entries (trailing, leading or doubled commas, whitespace-only) are ignored by both the config rendering and this health check through the shared `frpMappingEntries`; a malformed entry still yields an unknown observation, as does a value with no entries at all.
 The generated `user` is the GameServer UID, preserving advertised proxy names
 while making their wire identities unique. Heartbeat interval/timeout are 5/15
 seconds and multiplex keepalive is five seconds. frp and Playit Deployments use
