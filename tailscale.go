@@ -230,3 +230,53 @@ func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, 
 		}
 	}
 }
+
+// tailscaleTagNameChar reports whether b may appear in a tag name after the
+// "tag:" prefix: ASCII letters, digits and '-', per tailcfg.CheckTag.
+func tailscaleTagNameChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
+}
+
+// parseTailscaleTags turns the raw TAILSCALE_TAGS value (a comma-separated
+// list that may carry whitespace around each entry and empty entries from
+// a leading, trailing or doubled comma) into fully qualified tags. Each
+// entry is trimmed, empty entries are dropped, and a bare name gets the
+// "tag:" prefix, as `tailscale up` itself does for a name with no colon.
+// Duplicate tags are skipped, preserving order of first appearance.
+// Every resulting tag must pass the same rule as tailscale's
+// tailcfg.CheckTag: "tag:" followed by an ASCII letter, then only ASCII
+// letters, digits or '-'. The first tag that fails is returned as an error
+// and no tags are returned, so a bad value can never reach tsnet registration.
+// It returns (nil, nil) when no
+// non-empty entry remains.
+func parseTailscaleTags(tagsStr string) ([]string, error) {
+	var tags []string
+	seen := make(map[string]bool)
+	for _, tag := range strings.Split(tagsStr, ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if !strings.Contains(tag, ":") {
+			tag = "tag:" + tag
+		}
+		name, ok := strings.CutPrefix(tag, "tag:")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("invalid tag %q: must be \"tag:\" followed by a name", tag)
+		}
+		if (name[0] < 'a' || name[0] > 'z') && (name[0] < 'A' || name[0] > 'Z') {
+			return nil, fmt.Errorf("invalid tag %q: the name must start with a letter", tag)
+		}
+		for i := 0; i < len(name); i++ {
+			if !tailscaleTagNameChar(name[i]) {
+				return nil, fmt.Errorf("invalid tag %q: the name may only contain letters, digits or '-'", tag)
+			}
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		tags = append(tags, tag)
+	}
+	return tags, nil
+}

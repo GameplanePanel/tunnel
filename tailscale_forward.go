@@ -125,12 +125,28 @@ func (f *forwarder) acquirePeer(protocol *flowCounts, peer net.Addr) (netip.Addr
 	return ip, true
 }
 
+func (f *forwarder) acquire(protocol *flowCounts) bool {
+	select {
+	case f.slots <- struct{}{}:
+		protocol.active.Add(1)
+		return true
+	default:
+		protocol.rejected.Add(1)
+		return false
+	}
+}
+
 // releasePeer returns a flow's shared slot and its per-peer share.
 func (f *forwarder) releasePeer(protocol *flowCounts, ip netip.Addr) {
 	f.release(protocol)
 	if ip.IsValid() {
 		f.releasePeerAddr(ip)
 	}
+}
+
+func (f *forwarder) release(protocol *flowCounts) {
+	protocol.active.Add(-1)
+	<-f.slots
 }
 
 func (f *forwarder) releasePeerAddr(ip netip.Addr) {
@@ -159,17 +175,6 @@ func (f *forwarder) fail(err error) {
 		case f.failed <- err:
 		default:
 		}
-	}
-}
-
-func (f *forwarder) acquire(protocol *flowCounts) bool {
-	select {
-	case f.slots <- struct{}{}:
-		protocol.active.Add(1)
-		return true
-	default:
-		protocol.rejected.Add(1)
-		return false
 	}
 }
 
@@ -237,14 +242,10 @@ func (c *idleConn) Read(p []byte) (int, error) {
 	_ = c.SetDeadline(time.Now().Add(c.idle))
 	return c.Conn.Read(p)
 }
+
 func (c *idleConn) Write(p []byte) (int, error) {
 	_ = c.SetDeadline(time.Now().Add(c.idle))
 	return c.Conn.Write(p)
-}
-
-func (f *forwarder) release(protocol *flowCounts) {
-	protocol.active.Add(-1)
-	<-f.slots
 }
 
 type udpPacket struct {
