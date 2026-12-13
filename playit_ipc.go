@@ -4,10 +4,11 @@ package main
 //
 // playit.gg assigns a tunnel's public address server-side, so -- unlike frp
 // and Tailscale, whose addresses the operator computes from the spec -- the
-// supervisor has to learn it at runtime and report it back. This file polls
-// playitd's local IPC control socket for the assigned addresses and patches
-// them into the GameServer's status.tunnelEndpoints; the operator validates
-// those entries (validatePlayitEndpoints in
+// supervisor has to learn it at runtime and report it back. This file is the
+// client for playitd's local IPC control socket, which reports the assigned
+// addresses; playit_reporter.go polls it and patches them into the
+// GameServer's status.tunnelEndpoints. The operator validates those entries
+// (validatePlayitEndpoints in
 // operator/internal/controller/gameserver_status.go) and merges them into
 // status.endpoints, exactly like the endpoints it computes for frp/tailscale.
 //

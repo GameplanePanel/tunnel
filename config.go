@@ -13,29 +13,28 @@ type Config struct {
 	GameServerUID       string
 	TunnelType          string // "frp", "tailscale", or "playit"
 
+	// Common
+	BackingServiceDNS string // the backing Service's DNS name, the forward target
+
 	// FRP-specific
 	FrpServerAddr      string
 	FrpServerPort      int
-	BackingServiceDNS  string
-	BackingServicePort string // "name:port,..." format
+	BackingServicePort string // frp: "name:localPort:remotePort:protocol,..."
 
 	// Tailscale-specific
-	ForwardLimits       forwardLimits
-	TailscaleHostname   string
-	TailscaleTags       string // comma-separated
-	BackingServicePorts string // Tailscale: name:port:protocol; playit: name:port
+	ForwardLimits     forwardLimits
+	TailscaleHostname string
+	TailscaleTags     string // comma-separated
+
+	// Tailscale and playit
+	BackingServicePorts string // tailscale: "name:port:protocol,..."; playit: "name:port,..."
 
 	// Playit-specific
 	PlayitTunnelName string
-	// BackingServicePorts shared with Tailscale
 }
 
-// Valid TCP/UDP port range and the frp default when FRP_SERVER_PORT is unset.
-const (
-	minPort              = 1
-	maxPort              = 65535
-	defaultFrpServerPort = 7000
-)
+// defaultFrpServerPort is the frp server port when FRP_SERVER_PORT is unset.
+const defaultFrpServerPort = 7000
 
 // Upper bounds for the Tailscale forwarding options. The session budget is
 // sessions*(1+udpQueue) and caps the memory the forwarder may hold.
@@ -82,11 +81,11 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		if portStr == "" {
 			cfg.FrpServerPort = defaultFrpServerPort
 		} else {
-			port, err := strconv.Atoi(portStr)
-			if err != nil || port < minPort || port > maxPort {
+			port, err := parseValidPort(portStr)
+			if err != nil {
 				return Config{}, fmt.Errorf("invalid FRP_SERVER_PORT: %q", portStr)
 			}
-			cfg.FrpServerPort = port
+			cfg.FrpServerPort = int(port)
 		}
 
 		cfg.BackingServicePort = getenv("BACKING_SERVICE_PORT")

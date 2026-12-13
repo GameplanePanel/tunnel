@@ -28,6 +28,8 @@ const (
 	tailnetStatusTimeout = 2 * time.Second
 )
 
+// tailnetNode is the slice of tsnet.Server the forwarder needs, so tests can
+// substitute a fake tailnet.
 type tailnetNode interface {
 	Up(context.Context) (*ipnstate.Status, error)
 	Status(context.Context) (*ipnstate.Status, error)
@@ -35,28 +37,36 @@ type tailnetNode interface {
 	ListenPacket(string, string) (net.PacketConn, error)
 }
 
+// embeddedTailnet adapts *tsnet.Server to tailnetNode and verifies, after the
+// node comes up, that it kept the hostname the operator advertises.
 type embeddedTailnet struct{ *tsnet.Server }
 
+// Up joins the tailnet and fails if the node did not get the advertised hostname.
 func (s embeddedTailnet) Up(ctx context.Context) (*ipnstate.Status, error) {
 	status, err := s.Server.Up(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsnet up: %w", err)
 	}
 	return checkTailnetHostname(status, s.Hostname)
 }
 
+// Status returns the node's current status (without peers) and fails if the
+// hostname differs from the advertised one.
 func (s embeddedTailnet) Status(ctx context.Context) (*ipnstate.Status, error) {
 	client, err := s.LocalClient()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsnet local client: %w", err)
 	}
 	status, err := client.StatusWithoutPeers(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsnet status: %w", err)
 	}
 	return checkTailnetHostname(status, s.Hostname)
 }
 
+// checkTailnetHostname returns status when its first DNS label equals hostname.
+// A different name means the tailnet renamed the node (a conflict or no
+// MagicDNS), so the address the operator advertises would not reach it.
 func checkTailnetHostname(status *ipnstate.Status, hostname string) (*ipnstate.Status, error) {
 	if status == nil || status.Self == nil {
 		return nil, errors.New("tailnet identity unavailable")
@@ -68,6 +78,8 @@ func checkTailnetHostname(status *ipnstate.Status, hostname string) (*ipnstate.S
 	return status, nil
 }
 
+// tailscaleServer builds the embedded tsnet server for one attempt and returns
+// it with the parsed advertise tags. Daemon and login output is discarded.
 func tailscaleServer(cfg Config, authKey string) (*tsnet.Server, []string, error) {
 	tags, err := parseTailscaleTags(cfg.TailscaleTags)
 	if err != nil {
@@ -76,13 +88,21 @@ func tailscaleServer(cfg Config, authKey string) (*tsnet.Server, []string, error
 	if cfg.TailscaleHostname == "" || authKey == "" {
 		return nil, nil, errors.New("tailscale hostname and authKey are required")
 	}
-	return &tsnet.Server{Hostname: cfg.TailscaleHostname, AuthKey: authKey, AdvertiseTags: tags, Dir: tailscaleStateDir,
+	return &tsnet.Server{
+		Hostname:      cfg.TailscaleHostname,
+		AuthKey:       authKey,
+		AdvertiseTags: tags,
+		Dir:           tailscaleStateDir,
 		// Neither verbose daemon logs nor interactive login URLs belong in pod
 		// logs. Readiness and sanitized retry messages expose failure instead.
-		Logf: func(string, ...any) {}, UserLogf: func(string, ...any) {},
+		Logf:     func(string, ...any) {},
+		UserLogf: func(string, ...any) {},
 	}, tags, nil
 }
 
+// runTailscale serves the Tailscale forwarders until ctx ends, rejoining the
+// tailnet with exponential backoff after every failed or finished attempt. The
+// health server stays up across attempts so readiness reflects the outage.
 func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 	ports, err := tailscaleForwardPlan(cfg)
 	if err != nil {
@@ -125,6 +145,8 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 	return nil
 }
 
+// waitTailnetRetry sleeps for delay between attempts. It returns early with
+// ctx's error on shutdown, or with the health server's error if it stopped.
 func waitTailnetRetry(ctx context.Context, healthDone <-chan error, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -146,12 +168,15 @@ func serveTailnetWithHealth(ctx context.Context, node tailnetNode, tags []string
 	return serveTailnetObserved(ctx, node, tags, ports, ready, poll, history.forwarding, tailnetRetryObserver(history, backoff, time.Now))
 }
 
+// tailnetRetryObserver returns the callback that feeds each tailnet health
+// sample into history, using now for the timestamp.
 func tailnetRetryObserver(history *relayHealth, backoff *exponentialBackoff, now func() time.Time) func(bool) {
 	return func(healthy bool) {
 		history.observe(now(), tailnetHealthObservation(healthy), backoff)
 	}
 }
 
+// tailnetHealthObservation maps a tailnet health sample to a relayObservation.
 func tailnetHealthObservation(healthy bool) relayObservation {
 	if healthy {
 		return relayObservation{Connection: connConnected, Forwards: true, Assigned: true}
@@ -161,6 +186,8 @@ func tailnetHealthObservation(healthy bool) relayObservation {
 	return relayObservation{Connection: connUnavailable}
 }
 
+// tailnetReady reports whether status shows a running, online node with at
+// least one Tailscale IP that carries every requested tag.
 func tailnetReady(status *ipnstate.Status, tags []string) bool {
 	if status == nil || status.BackendState != "Running" || status.Self == nil || !status.Self.Online || len(status.TailscaleIPs) == 0 {
 		return false
@@ -173,6 +200,11 @@ func tailnetReady(status *ipnstate.Status, tags []string) bool {
 	return true
 }
 
+// serveTailnetObserved joins the tailnet, opens a listener per forwarded port
+// and serves until ctx ends or a listener fails. It re-checks the node every
+// poll and reports health through ready and observe (nil observe is allowed).
+// It returns an error when the node's addresses change, so the caller can
+// recreate the listeners.
 func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, ports []forwardPort, ready *atomic.Bool, poll time.Duration, telemetry *forwardTelemetry, observe func(bool)) error {
 	ready.Store(false)
 	defer ready.Store(false)

@@ -26,7 +26,7 @@ const (
 )
 
 // renderFrpConfig generates an frpc config file at the fixed frpConfigPath
-// (see the const block near the top of the file for why the path is fixed
+// (see the const block in main.go for why the path is fixed
 // rather than a random os.CreateTemp name).
 func renderFrpConfig(cfg Config, token string) (string, error) {
 	if !validFrpIdentity(cfg.GameServerUID) {
@@ -65,20 +65,19 @@ transport.tcpMuxKeepaliveInterval = 5
 		if entry == "" {
 			continue
 		}
-		parts := strings.Split(entry, ":")
-		if len(parts) != 4 {
+		mapping, ok := splitFrpMapping(entry)
+		if !ok {
 			return "", fmt.Errorf("invalid port mapping: %q", entry)
 		}
-		name := strings.TrimSpace(parts[0])
-		protocol := strings.ToLower(strings.TrimSpace(parts[3]))
+		name, protocol := mapping.name, mapping.protocol
 		if protocol != "tcp" && protocol != "udp" {
 			return "", fmt.Errorf("invalid port mapping protocol: %q", entry)
 		}
-		localPort, err := parsePortNumber(parts[1])
+		localPort, err := parsePortNumber(mapping.localPort)
 		if err != nil {
 			return "", fmt.Errorf("invalid port mapping port: %q", entry)
 		}
-		remotePort, err := parsePortNumber(parts[2])
+		remotePort, err := parsePortNumber(mapping.remotePort)
 		if err != nil {
 			return "", fmt.Errorf("invalid port mapping port: %q", entry)
 		}
@@ -100,18 +99,43 @@ remotePort = %d
 	return frpConfigPath, nil
 }
 
+// frpMapping is one "name:localPort:remotePort:protocol" entry of
+// BACKING_SERVICE_PORT. The ports stay raw text: callers differ in whether
+// they validate them.
+type frpMapping struct {
+	name, protocol        string
+	localPort, remotePort string
+}
+
+// splitFrpMapping splits one BACKING_SERVICE_PORT entry into its four fields.
+// It trims the entry and the name and protocol (the protocol is lower-cased)
+// and reports false unless there are exactly four colon-separated fields.
+func splitFrpMapping(entry string) (frpMapping, bool) {
+	parts := strings.Split(strings.TrimSpace(entry), ":")
+	if len(parts) != 4 {
+		return frpMapping{}, false
+	}
+	return frpMapping{
+		name:       strings.TrimSpace(parts[0]),
+		protocol:   strings.ToLower(strings.TrimSpace(parts[3])),
+		localPort:  parts[1],
+		remotePort: parts[2],
+	}, true
+}
+
 // parsePortNumber parses a TCP/UDP port from a BACKING_SERVICE_PORT entry and
 // rejects anything that is not a decimal integer in 1..65535. Rejecting
 // non-numeric input here keeps raw text out of the rendered TOML.
 func parsePortNumber(s string) (int, error) {
-	port, err := strconv.Atoi(strings.TrimSpace(s))
+	port, err := parseValidPort(strings.TrimSpace(s))
 	if err != nil {
-		return 0, fmt.Errorf("parse port %q: %w", s, err)
+		var syntaxErr *strconv.NumError
+		if errors.As(err, &syntaxErr) {
+			return 0, fmt.Errorf("parse port %q: %w", s, err)
+		}
+		return 0, err
 	}
-	if port < minPort || port > maxPort {
-		return 0, fmt.Errorf("port %d out of range %d-%d", port, minPort, maxPort)
-	}
-	return port, nil
+	return int(port), nil
 }
 
 // escapeTomlString escapes special characters in a TOML string value.
@@ -143,6 +167,8 @@ func escapeTomlString(s string) string {
 	return b.String()
 }
 
+// validFrpIdentity reports whether uid is a valid frp proxy user: 1 to 128
+// ASCII letters, digits or hyphens.
 func validFrpIdentity(uid string) bool {
 	if len(uid) == 0 || len(uid) > 128 {
 		return false
@@ -155,6 +181,9 @@ func validFrpIdentity(uid string) bool {
 	return true
 }
 
+// checkFrpHealth asks the frpc admin API at endpoint about every proxy in
+// cfg.BackingServicePort. Any failure to ask or parse yields an unknown
+// observation; it never reports provider text.
 func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, cfg Config, credential string) relayObservation {
 	unknown := relayObservation{Connection: connUnknown}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -183,11 +212,11 @@ func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, c
 	allRegistered := true
 	connection := connUnavailable
 	for _, entry := range strings.Split(cfg.BackingServicePort, ",") {
-		parts := strings.Split(strings.TrimSpace(entry), ":")
-		if len(parts) != 4 {
+		mapping, ok := splitFrpMapping(entry)
+		if !ok {
 			return unknown
 		}
-		name, protocol := strings.TrimSpace(parts[0]), strings.ToLower(strings.TrimSpace(parts[3]))
+		name, protocol := mapping.name, mapping.protocol
 		found := false
 		for _, proxy := range status[protocol] {
 			if proxy.Name == name && proxy.Type == protocol {

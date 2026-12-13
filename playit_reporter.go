@@ -1,5 +1,9 @@
 package main
 
+// Playit address reporter (F-174, OD-026 option a): polls playitd over the IPC
+// client in playit_ipc.go, maps the assigned addresses onto the advertised
+// backing ports and patches them into the GameServer's status.tunnelEndpoints.
+
 import (
 	"bytes"
 	"context"
@@ -15,9 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,11 +59,11 @@ type backingPort struct {
 
 // parsePort parses a decimal TCP/UDP port number (1-65535).
 func parsePort(s string) (int32, bool) {
-	v, err := strconv.ParseInt(s, 10, 32)
-	if err != nil || v < minPort || v > maxPort {
+	port, err := parseValidPort(s)
+	if err != nil {
 		return 0, false
 	}
-	return int32(v), true
+	return int32(port), true
 }
 
 // parseBackingPorts parses BACKING_SERVICE_PORTS ("name:port,...").
@@ -147,7 +149,7 @@ func playitEndpoints(tunnels []playitTunnel, ports []backingPort) []tunnelEndpoi
 			TunnelProvider: providerPlayit,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b tunnelEndpoint) int { return strings.Compare(a.Name, b.Name) })
 	if len(out) > maxTunnelEndpoints {
 		out = out[:maxTunnelEndpoints]
 	}
@@ -286,7 +288,7 @@ func runPlayitReporter(ctx context.Context, socketPath string, ports []backingPo
 			delay = min(delay*2, timing.maxBackoff)
 		default:
 			eps := playitEndpoints(state.Tunnels, ports)
-			if !reported || !reflect.DeepEqual(eps, last) {
+			if !reported || !slices.Equal(eps, last) {
 				if err := patcher.PatchTunnelEndpoints(ctx, eps); err != nil {
 					if ctx.Err() != nil {
 						return

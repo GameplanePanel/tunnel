@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+// relayCheck queries the provider once and returns what it observed.
 type relayCheck func(context.Context) relayObservation
 
 // Each attempt owns its monitor. Joining it before clearing state prevents a
@@ -19,7 +20,10 @@ func superviseRelay(ctx context.Context, h *relayHealth, check relayCheck, runCh
 		h.clear()
 		attemptCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
-		go func() { defer close(done); monitorRelay(attemptCtx, h, check, backoff) }()
+		go func() {
+			defer close(done)
+			monitorRelay(attemptCtx, h, check, backoff)
+		}()
 		err := runChild(attemptCtx)
 		cancel()
 		h.clear()
@@ -43,6 +47,8 @@ func superviseRelay(ctx context.Context, h *relayHealth, check relayCheck, runCh
 	return nil
 }
 
+// monitorRelay polls check every healthPollInterval until ctx ends and records
+// each result in h. A nil check means the provider supplies its own health.
 func monitorRelay(ctx context.Context, h *relayHealth, check relayCheck, backoff *exponentialBackoff) {
 	if check == nil {
 		return
@@ -62,6 +68,8 @@ func monitorRelay(ctx context.Context, h *relayHealth, check relayCheck, backoff
 	}
 }
 
+// waitRelayRetry waits for delay and reports true, or reports false if ctx
+// ends first.
 func waitRelayRetry(ctx context.Context, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -107,6 +115,7 @@ type exponentialBackoff struct {
 	retries int
 }
 
+// reset restarts the delay sequence from the shortest delay.
 func (b *exponentialBackoff) reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -139,9 +148,6 @@ func (b *exponentialBackoff) next() time.Duration {
 		b.retries++
 	}
 
-	base := 1 << uint(b.retries-1)
-	if base > backoffCapSeconds {
-		base = backoffCapSeconds
-	}
+	base := min(1<<uint(b.retries-1), backoffCapSeconds)
 	return time.Duration(base) * time.Second
 }

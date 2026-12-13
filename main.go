@@ -34,7 +34,8 @@ import (
 	"time"
 )
 
-// Version is overridden at build time via -ldflags (see Dockerfile).
+// Version is overridden at build time via -ldflags (see Dockerfile.frp,
+// Dockerfile.tailscale and Dockerfile.playit).
 var Version = "dev"
 
 const (
@@ -79,6 +80,8 @@ var allowedCredentialKeys = map[string]string{
 	providerPlayit:    "secretKey",
 }
 
+// main loads the config from the environment and runs the supervisor until a
+// signal or a fatal error.
 func main() {
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {

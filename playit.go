@@ -5,7 +5,7 @@ import (
 )
 
 // renderPlayitConfig writes the secret key to the fixed playitAuthPath
-// (see the const block near the top of the file for why the path is fixed
+// (see the const block in main.go for why the path is fixed
 // rather than a random os.CreateTemp name) for playitd's --secret-path flag.
 //
 // playitd (confirmed against playit-cloud/playit-agent's own source: the
@@ -28,6 +28,8 @@ func renderPlayitConfig(secretKey string) (string, error) {
 	return playitAuthPath, nil
 }
 
+// playitHealthObservation maps playitd's state to a relayObservation: the
+// endpoint is assigned when playitd is running with an address for every port.
 func playitHealthObservation(state playitState, ports []backingPort) relayObservation {
 	// v1.0.10's IPC reports cached API assignment, not relay heartbeat. Its
 	// daemon retains Running on refresh errors. Keep connection unknown even
