@@ -15,6 +15,7 @@ type forwardTelemetry struct {
 	toBackend, toClient forwardLatency
 }
 
+// flowCounts counts the active and rejected flows of one protocol.
 type flowCounts struct {
 	active   atomic.Int64
 	rejected atomic.Uint64
@@ -22,11 +23,15 @@ type flowCounts struct {
 
 var latencyBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}
 
+// forwardLatency is a fixed-bucket histogram of forwarding delays: one count
+// per latencyBounds bucket plus an overflow bucket, and the total delay.
 type forwardLatency struct {
 	bins  [len(latencyBounds) + 1]atomic.Uint64
 	nanos atomic.Int64
 }
 
+// observe adds one delay to the histogram. A delay equal to a bound lands in
+// that bound's bucket.
 func (h *forwardLatency) observe(delay time.Duration) {
 	i := 0
 	for i < len(latencyBounds) && delay > latencyBounds[i] {
@@ -36,6 +41,7 @@ func (h *forwardLatency) observe(delay time.Duration) {
 	h.nanos.Add(int64(delay))
 }
 
+// writeMetrics writes the forwarding metrics in Prometheus text format.
 func (m *forwardTelemetry) writeMetrics(w io.Writer) {
 	const prefix = "gameplane_tunnel_"
 	protocols := [...]struct {

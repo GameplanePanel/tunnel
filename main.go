@@ -29,14 +29,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
-// Version is overridden at build time via -ldflags (see Dockerfile).
+// Version is overridden at build time via -ldflags (see Dockerfile.frp,
+// Dockerfile.tailscale and Dockerfile.playit).
 var Version = "dev"
 
 const (
@@ -52,6 +51,17 @@ const (
 	// (see the doc comment on buildCommand).
 	frpConfigPath  = "/tmp/gameplane-tunnel-frpc.toml"
 	playitAuthPath = "/tmp/gameplane-tunnel-playit-auth"
+
+	// relayWaitDelay is how long a relay child gets to exit after SIGTERM
+	// before exec falls back to a hard kill.
+	relayWaitDelay = 10 * time.Second
+)
+
+// TUNNEL_TYPE values, one per supported provider.
+const (
+	providerFrp       = "frp"
+	providerTailscale = "tailscale"
+	providerPlayit    = "playit"
 )
 
 // credentialsDir is the directory holding the mounted Secret's credential
@@ -65,11 +75,13 @@ var credentialsDir = tunnelAuthMountDir
 // allowedCredentialKeys is the closed set of credential file names the
 // supervisor will read, keyed by TUNNEL_TYPE.
 var allowedCredentialKeys = map[string]string{
-	"frp":       "token",
-	"tailscale": "authKey",
-	"playit":    "secretKey",
+	providerFrp:       "token",
+	providerTailscale: "authKey",
+	providerPlayit:    "secretKey",
 }
 
+// main loads the config from the environment and runs the supervisor until a
+// signal or a fatal error.
 func main() {
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
@@ -94,129 +106,6 @@ func main() {
 	signal.Stop(sigCh)
 }
 
-// Config holds the parsed configuration for the tunnel supervisor.
-type Config struct {
-	GameServerName      string
-	GameServerNamespace string
-	GameServerUID       string
-	TunnelType          string // "frp", "tailscale", or "playit"
-
-	// FRP-specific
-	FrpServerAddr      string
-	FrpServerPort      int
-	BackingServiceDNS  string
-	BackingServicePort string // "name:port,..." format
-
-	// Tailscale-specific
-	ForwardLimits       forwardLimits
-	TailscaleHostname   string
-	TailscaleTags       string // comma-separated
-	BackingServicePorts string // Tailscale: name:port:protocol; playit: name:port
-
-	// Playit-specific
-	PlayitTunnelName string
-	// BackingServicePorts shared with Tailscale
-}
-
-// loadConfig reads and validates the tunnel's configuration via getenv.
-func loadConfig(getenv func(string) string) (Config, error) {
-	cfg := Config{
-		GameServerName:      getenv("GAMESERVER_NAME"),
-		GameServerNamespace: getenv("GAMESERVER_NAMESPACE"),
-		GameServerUID:       getenv("GAMESERVER_UID"),
-		TunnelType:          getenv("TUNNEL_TYPE"),
-		BackingServiceDNS:   getenv("BACKING_SERVICE_DNS"),
-	}
-
-	if cfg.GameServerName == "" {
-		return Config{}, errors.New("GAMESERVER_NAME is required")
-	}
-	if cfg.GameServerNamespace == "" {
-		return Config{}, errors.New("GAMESERVER_NAMESPACE is required")
-	}
-	if cfg.TunnelType == "" {
-		return Config{}, errors.New("TUNNEL_TYPE is required")
-	}
-	if cfg.BackingServiceDNS == "" {
-		return Config{}, errors.New("BACKING_SERVICE_DNS is required")
-	}
-
-	switch cfg.TunnelType {
-	case "frp":
-		if !validFrpIdentity(cfg.GameServerUID) {
-			return Config{}, errors.New("GAMESERVER_UID must be a nonempty alphanumeric or hyphen identity for frp; update the operator and tunnel images together")
-		}
-		cfg.FrpServerAddr = getenv("FRP_SERVER_ADDR")
-		if cfg.FrpServerAddr == "" {
-			return Config{}, errors.New("FRP_SERVER_ADDR is required for frp provider")
-		}
-
-		portStr := getenv("FRP_SERVER_PORT")
-		if portStr == "" {
-			cfg.FrpServerPort = 7000
-		} else {
-			port, err := strconv.Atoi(portStr)
-			if err != nil || port < 1 || port > 65535 {
-				return Config{}, fmt.Errorf("invalid FRP_SERVER_PORT: %q", portStr)
-			}
-			cfg.FrpServerPort = port
-		}
-
-		cfg.BackingServicePort = getenv("BACKING_SERVICE_PORT")
-		if cfg.BackingServicePort == "" {
-			return Config{}, errors.New("BACKING_SERVICE_PORT is required for frp provider")
-		}
-
-	case "tailscale":
-		cfg.TailscaleHostname = getenv("TAILSCALE_HOSTNAME")
-		if cfg.TailscaleHostname == "" {
-			return Config{}, errors.New("TAILSCALE_HOSTNAME is required for tailscale provider")
-		}
-		cfg.TailscaleTags = getenv("TAILSCALE_TAGS")
-		cfg.ForwardLimits = defaultForwardLimits
-		for _, option := range []struct {
-			key   string
-			value *int
-			max   int
-		}{
-			{"TAILSCALE_MAX_SESSIONS", &cfg.ForwardLimits.sessions, 256},
-			{"TAILSCALE_UDP_QUEUE", &cfg.ForwardLimits.udpQueue, 16},
-		} {
-			if raw := getenv(option.key); raw != "" {
-				n, err := strconv.Atoi(raw)
-				if err != nil || n < 1 || n > option.max {
-					return Config{}, fmt.Errorf("%s must be between 1 and %d", option.key, option.max)
-				}
-				*option.value = n
-			}
-		}
-		if cfg.ForwardLimits.sessions*(1+cfg.ForwardLimits.udpQueue) > 640 {
-			return Config{}, errors.New("configured Tailscale sessions times (UDP queue + 1) must not exceed 640")
-		}
-
-		cfg.BackingServicePorts = getenv("BACKING_SERVICE_PORTS")
-		if cfg.BackingServicePorts == "" {
-			return Config{}, errors.New("BACKING_SERVICE_PORTS is required for tailscale provider")
-		}
-
-	case "playit":
-		cfg.PlayitTunnelName = getenv("PLAYIT_TUNNEL_NAME")
-		if cfg.PlayitTunnelName == "" {
-			return Config{}, errors.New("PLAYIT_TUNNEL_NAME is required for playit provider")
-		}
-
-		cfg.BackingServicePorts = getenv("BACKING_SERVICE_PORTS")
-		if cfg.BackingServicePorts == "" {
-			return Config{}, errors.New("BACKING_SERVICE_PORTS is required for playit provider")
-		}
-
-	default:
-		return Config{}, fmt.Errorf("unsupported TUNNEL_TYPE: %q", cfg.TunnelType)
-	}
-
-	return cfg, nil
-}
-
 // run supervises the relay process until ctx is cancelled or the process
 // exits with an unrecoverable error (e.g., bad credentials, missing config).
 func run(ctx context.Context, cfg Config) error {
@@ -226,7 +115,7 @@ func run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("read credentials: %w", err)
 	}
 
-	if cfg.TunnelType == "tailscale" {
+	if cfg.TunnelType == providerTailscale {
 		return runTailscale(ctx, cfg, creds)
 	}
 
@@ -240,7 +129,7 @@ func run(ctx context.Context, cfg Config) error {
 	// playit assigns the public address server-side; poll playitd for it
 	// and report it into status.tunnelEndpoints for the lifetime of run.
 	// frp and tailscale addresses are computed by the operator from spec.
-	if cfg.TunnelType == "playit" {
+	if cfg.TunnelType == providerPlayit {
 		reporterCtx, stopReporter := context.WithCancel(ctx)
 		waitReporter := startPlayitReporter(reporterCtx, cfg)
 		defer func() {
@@ -249,11 +138,11 @@ func run(ctx context.Context, cfg Config) error {
 		}()
 	}
 
-	h := &relayHealth{connectionUnsupported: cfg.TunnelType == "playit"}
+	h := &relayHealth{connectionUnsupported: cfg.TunnelType == providerPlayit}
 	if ctx.Err() != nil {
 		return nil
 	}
-	if cfg.TunnelType == "frp" || cfg.TunnelType == "playit" {
+	if cfg.TunnelType == providerFrp || cfg.TunnelType == providerPlayit {
 		closeHealth, err := startRelayHealth(ctx, h)
 		if err != nil {
 			return err
@@ -297,227 +186,13 @@ func readCredentials(cfg Config) (string, error) {
 // The caller is responsible for cleaning it up.
 func renderConfig(cfg Config, credential string) (string, error) {
 	switch cfg.TunnelType {
-	case "frp":
+	case providerFrp:
 		return renderFrpConfig(cfg, credential)
-	case "playit":
+	case providerPlayit:
 		return renderPlayitConfig(credential)
 	default:
 		return "", fmt.Errorf("unknown tunnel type: %q", cfg.TunnelType)
 	}
-}
-
-// renderFrpConfig generates an frpc config file at the fixed frpConfigPath
-// (see the const block near the top of the file for why the path is fixed
-// rather than a random os.CreateTemp name).
-func renderFrpConfig(cfg Config, token string) (string, error) {
-	if !validFrpIdentity(cfg.GameServerUID) {
-		return "", errors.New("invalid GameServer UID for frp identity")
-	}
-	// Build the frpc config: server address/port, auth token, and per-port proxies.
-	config := fmt.Sprintf(`
-user = "%s"
-serverAddr = "%s"
-serverPort = %d
-auth.method = "token"
-auth.token = "%s"
-webServer.addr = "127.0.0.1"
-webServer.port = 7400
-webServer.user = "gameplane"
-webServer.password = "%s"
-transport.heartbeatInterval = 5
-transport.heartbeatTimeout = 15
-transport.tcpMuxKeepaliveInterval = 5
-`, escapeTomlString(cfg.GameServerUID), escapeTomlString(cfg.FrpServerAddr), cfg.FrpServerPort, escapeTomlString(token), escapeTomlString(token))
-
-	// Parse BACKING_SERVICE_PORT format:
-	// "name:localPort:remotePort:protocol,name:localPort:remotePort:protocol,...".
-	// localPort is the backing Service's own port (from the GameTemplate's
-	// containerPort) and remotePort is the public port on the frps host the
-	// user picked (spec.networking.tunnel.frp.remotePorts); they are
-	// independent values. protocol is "tcp" or "udp", from the template
-	// port's own protocol. Using localPort/protocol unconditionally, rather
-	// than assuming remotePort also names the Service port and the port is
-	// always TCP, is the fix for F-052: frp only worked before when a
-	// user's remotePort happened to equal the Service port and the game
-	// used TCP.
-	for _, entry := range strings.Split(cfg.BackingServicePort, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		parts := strings.Split(entry, ":")
-		if len(parts) != 4 {
-			return "", fmt.Errorf("invalid port mapping: %q", entry)
-		}
-		name := strings.TrimSpace(parts[0])
-		protocol := strings.ToLower(strings.TrimSpace(parts[3]))
-		if protocol != "tcp" && protocol != "udp" {
-			return "", fmt.Errorf("invalid port mapping protocol: %q", entry)
-		}
-		localPort, err := parsePortNumber(parts[1])
-		if err != nil {
-			return "", fmt.Errorf("invalid port mapping port: %q", entry)
-		}
-		remotePort, err := parsePortNumber(parts[2])
-		if err != nil {
-			return "", fmt.Errorf("invalid port mapping port: %q", entry)
-		}
-
-		config += fmt.Sprintf(`
-[[proxies]]
-name = "%s"
-type = "%s"
-localIP = "%s"
-localPort = %d
-remotePort = %d
-`, escapeTomlString(name), protocol, escapeTomlString(cfg.BackingServiceDNS), localPort, remotePort)
-	}
-
-	if err := writePrivateFile(frpConfigPath, []byte(config)); err != nil {
-		return "", fmt.Errorf("write frpc config: %w", err)
-	}
-
-	return frpConfigPath, nil
-}
-
-// tailscaleTagNameChar reports whether b may appear in a tag name after the
-// "tag:" prefix: ASCII letters, digits and '-', per tailcfg.CheckTag.
-func tailscaleTagNameChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
-}
-
-// parseTailscaleTags turns the raw TAILSCALE_TAGS value (a comma-separated
-// list that may carry whitespace around each entry and empty entries from
-// a leading, trailing or doubled comma) into fully qualified tags. Each
-// entry is trimmed, empty entries are dropped, and a bare name gets the
-// "tag:" prefix, as `tailscale up` itself does for a name with no colon.
-// Duplicate tags are skipped, preserving order of first appearance.
-// Every resulting tag must pass the same rule as tailscale's
-// tailcfg.CheckTag: "tag:" followed by an ASCII letter, then only ASCII
-// letters, digits or '-'. The first tag that fails is returned as an error
-// and no tags are returned, so a bad value can never reach tsnet registration.
-// It returns (nil, nil) when no
-// non-empty entry remains.
-func parseTailscaleTags(tagsStr string) ([]string, error) {
-	var tags []string
-	seen := make(map[string]bool)
-	for _, tag := range strings.Split(tagsStr, ",") {
-		tag = strings.TrimSpace(tag)
-		if tag == "" {
-			continue
-		}
-		if !strings.Contains(tag, ":") {
-			tag = "tag:" + tag
-		}
-		name, ok := strings.CutPrefix(tag, "tag:")
-		if !ok || name == "" {
-			return nil, fmt.Errorf("invalid tag %q: must be \"tag:\" followed by a name", tag)
-		}
-		if (name[0] < 'a' || name[0] > 'z') && (name[0] < 'A' || name[0] > 'Z') {
-			return nil, fmt.Errorf("invalid tag %q: the name must start with a letter", tag)
-		}
-		for i := 0; i < len(name); i++ {
-			if !tailscaleTagNameChar(name[i]) {
-				return nil, fmt.Errorf("invalid tag %q: the name may only contain letters, digits or '-'", tag)
-			}
-		}
-		if seen[tag] {
-			continue
-		}
-		seen[tag] = true
-		tags = append(tags, tag)
-	}
-	return tags, nil
-}
-
-// renderPlayitConfig writes the secret key to the fixed playitAuthPath
-// (see the const block near the top of the file for why the path is fixed
-// rather than a random os.CreateTemp name) for playitd's --secret-path flag.
-//
-// playitd (confirmed against playit-cloud/playit-agent's own source: the
-// playitd CLI in packages/playitd/src/bin/playitd.rs takes only --secret,
-// --secret-path, --socket-path, --log-path, --platform-docker, and
-// --version-overrides) has no local config file for port forwards or a
-// tunnel name -- those are configured against the account tied to this
-// secret key via the playit.gg dashboard/API, not by this supervisor. The
-// PlayitTunnelName and BackingServicePorts fields on Config are
-// intentionally not used here; see the package doc comment.
-//
-// --secret-path (rather than passing the key inline via --secret) is used
-// so the secret never appears in the process's argv, which is readable by
-// anything that can see /proc/<pid>/cmdline in the pod.
-func renderPlayitConfig(secretKey string) (string, error) {
-	if err := writePrivateFile(playitAuthPath, []byte(secretKey)); err != nil {
-		return "", fmt.Errorf("write playit secret: %w", err)
-	}
-
-	return playitAuthPath, nil
-}
-
-// parsePortNumber parses a TCP/UDP port from a BACKING_SERVICE_PORT entry and
-// rejects anything that is not a decimal integer in 1..65535. Rejecting
-// non-numeric input here keeps raw text out of the rendered TOML.
-func parsePortNumber(s string) (int, error) {
-	port, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil {
-		return 0, fmt.Errorf("parse port %q: %w", s, err)
-	}
-	if port < 1 || port > 65535 {
-		return 0, fmt.Errorf("port %d out of range 1-65535", port)
-	}
-	return port, nil
-}
-
-// writePrivateFile replaces path with a regular file holding data, mode 0600.
-// The existing path is removed first (a symlink is removed itself, not
-// followed), and the file is then created with O_EXCL. Removing first and
-// opening with O_EXCL means a pre-planted file or symlink at the fixed /tmp
-// path can neither redirect the write nor keep a wider mode.
-func writePrivateFile(path string, data []byte) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", path, err)
-	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", path, err)
-	}
-	return nil
-}
-
-// escapeTomlString escapes special characters in a TOML string value.
-// Backslash, quote, newline, carriage return and tab get their short escapes;
-// any other control byte (< 0x20 or 0x7f) becomes a \uXXXX escape. Bytes are
-// handled one at a time, so multi-byte UTF-8 passes through unchanged.
-func escapeTomlString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '\\':
-			b.WriteString("\\\\")
-		case c == '"':
-			b.WriteString("\\\"")
-		case c == '\n':
-			b.WriteString("\\n")
-		case c == '\r':
-			b.WriteString("\\r")
-		case c == '\t':
-			b.WriteString("\\t")
-		case c < 0x20 || c == 0x7f:
-			fmt.Fprintf(&b, "\\u%04X", c)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
 }
 
 // buildCommand constructs the command to run the relay process for
@@ -550,11 +225,11 @@ func escapeTomlString(s string) string {
 // SIGTERM rather than SIGKILL).
 func buildCommand(ctx context.Context, cfg Config) *exec.Cmd {
 	switch cfg.TunnelType {
-	case "frp":
+	case providerFrp:
 		// Confirmed against fatedier/frp's cmd/frpc/sub/root.go: "-c"/"--config"
 		// is frpc's real config-file flag.
 		return exec.CommandContext(ctx, "/usr/local/bin/frpc", "-c", frpConfigPath)
-	case "playit":
+	case providerPlayit:
 		// Confirmed against playit-cloud/playit-agent's packages/playitd/src/bin/playitd.rs
 		// and its own Dockerfile/docker/entrypoint.sh, which exec exactly this
 		// (playitd --secret ... --platform-docker) as the foreground process in
@@ -596,7 +271,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd) error {
 		}
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = relayWaitDelay
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start relay: %w", err)
@@ -611,67 +286,25 @@ func runCommand(ctx context.Context, cmd *exec.Cmd) error {
 	return err
 }
 
-// isUnrecoverable reports whether an error is unrecoverable (e.g., bad config,
-// missing credentials) vs. transient (e.g., network failure, relay unavailable).
-// Heuristic: if the error looks like a permission/config issue, it's unrecoverable;
-// otherwise assume it's transient and worth retrying.
-func isUnrecoverable(err error) bool {
-	if err == nil {
-		return false
+// writePrivateFile replaces path with a regular file holding data, mode 0600.
+// The existing path is removed first (a symlink is removed itself, not
+// followed), and the file is then created with O_EXCL. Removing first and
+// opening with O_EXCL means a pre-planted file or symlink at the fixed /tmp
+// path can neither redirect the write nor keep a wider mode.
+func writePrivateFile(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", path, err)
 	}
-	errStr := err.Error()
-	// Exit code 126 or 127: permission denied or command not found (unrecoverable).
-	if strings.Contains(errStr, "exit status 126") || strings.Contains(errStr, "exit status 127") {
-		return true
+	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
 	}
-	// Permission denied reading credentials or config: unrecoverable.
-	if strings.Contains(errStr, "permission denied") {
-		return true
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return false
-}
-
-// exponentialBackoff tracks restart delay with capped exponential backoff.
-type exponentialBackoff struct {
-	mu      sync.Mutex
-	retries int
-}
-
-func (b *exponentialBackoff) reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.retries = 0
-}
-
-// next returns the next backoff duration and increments the retry counter.
-func (b *exponentialBackoff) next() time.Duration {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	// Exponential backoff: 1s, 2s, 4s, 8s, 16s, capped at 5 minutes.
-	//
-	// No jitter: jitter exists to spread out a thundering herd of many
-	// replicas reconnecting to the same endpoint at once. This supervisor
-	// runs as a single-replica Deployment per GameServer talking to its own
-	// dedicated relay connection, so there's no herd here to spread out,
-	// and adding one would only make restart timing less predictable to
-	// operators reading logs.
-	//
-	// retries is capped at 10 before the shift: base already saturates at
-	// the 300s cap below by retries==10 (1<<9 = 512 > 300), so counting any
-	// higher never changes the returned delay. The cap matters because,
-	// uncapped, a relay that stays up long enough to reach 64 lifetime
-	// retries hit undefined shift behavior: on a 64-bit int, 1<<63 is
-	// math.MinInt64, which is not > 300 so the cap below was skipped, and
-	// time.Duration(MinInt64)*time.Second wrapped again to 0 -- sending the
-	// supervisor into a busy restart loop from the 64th retry on (F-172).
-	if b.retries < 10 {
-		b.retries++
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", path, err)
 	}
-
-	base := 1 << uint(b.retries-1)
-	if base > 300 {
-		base = 300
-	}
-	return time.Duration(base) * time.Second
+	return nil
 }

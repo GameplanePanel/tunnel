@@ -1,6 +1,9 @@
 // Builds frpc from the pinned upstream frp release with newer
 // golang.org/x/net and golang.org/x/crypto than the upstream binaries ship
-// (spec 013 G2, T031). Not part of go.work; tunnel/Dockerfile.frp builds it.
+// (spec 013 G2, T031). A standalone module, not part of go.work and not built
+// by `go build ./...` in the tunnel module. Dockerfile.frp (at the root of this
+// repository, built from the Gameplane root where this repository is the
+// tunnel/ submodule) builds it into the frp image.
 module github.com/GameplanePanel/Gameplane/tunnel/frpc
 
 go 1.27.0
@@ -37,12 +40,12 @@ require (
 	github.com/vishvananda/netlink v1.3.0 // indirect
 	github.com/vishvananda/netns v0.0.4 // indirect
 	github.com/xtaci/kcp-go/v5 v5.6.13 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.10.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard v0.0.0-20231211153847-12269c276173 // indirect

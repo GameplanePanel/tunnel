@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
 WORKDIR /src
 
 # Build context: the Gameplane repo root, where this repo is the tunnel/
@@ -28,7 +28,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
 # x/crypto; go.sum makes the download checksum-verified. The noweb tag leaves
 # out frpc's static admin web UI. The loopback-only authenticated JSON status
 # API remains available for the supervisor's provider readiness checks.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS frp-stage
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS frp-stage
 WORKDIR /src/frpc
 COPY tunnel/frpc/go.mod tunnel/frpc/go.sum ./
 RUN go mod download

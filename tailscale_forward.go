@@ -13,6 +13,24 @@ import (
 	"time"
 )
 
+const (
+	// maxTailscalePorts caps the advertised ports one Tailscale node forwards.
+	maxTailscalePorts = 32
+
+	// proxyIdleTimeout closes a TCP flow with no traffic in either direction.
+	proxyIdleTimeout = 5 * time.Minute
+
+	// copyBufferSize is the per-direction TCP copy buffer.
+	copyBufferSize = 32 * 1024
+
+	// maxUDPPayload is the largest UDP datagram payload (IPv4); larger
+	// datagrams are dropped. udpBufferSize leaves room for a full receive.
+	maxUDPPayload = 65507
+	udpBufferSize = 65536
+)
+
+// forwardPort is one advertised port: its network ("tcp" or "udp"), the port
+// number as text, and the backing Service address it is forwarded to.
 type forwardPort struct{ network, port, target string }
 
 // The operator supplies only advertised ports and this exact Service. No client
@@ -22,8 +40,8 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 		return nil, errors.New("tailscale target must be the GameServer's backing Service DNS")
 	}
 	entries := strings.Split(cfg.BackingServicePorts, ",")
-	if len(entries) > 32 {
-		return nil, errors.New("tailscale supports at most 32 advertised ports")
+	if len(entries) > maxTailscalePorts {
+		return nil, fmt.Errorf("tailscale supports at most %d advertised ports", maxTailscalePorts)
 	}
 	ports := make([]forwardPort, 0, len(entries))
 	seen := map[string]bool{}
@@ -32,8 +50,8 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 		if len(parts) != 3 || parts[0] == "" {
 			return nil, fmt.Errorf("tailscale port %q must be name:port:tcp or name:port:udp; update the operator and tunnel images together", entry)
 		}
-		port, err := strconv.Atoi(parts[1])
-		if err != nil || port < 1 || port > 65535 {
+		port, err := parseValidPort(parts[1])
+		if err != nil {
 			return nil, fmt.Errorf("invalid Tailscale port %q", entry)
 		}
 		if parts[2] != "tcp" && parts[2] != "udp" {
@@ -49,6 +67,9 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 	return ports, nil
 }
 
+// forwardLimits bounds the forwarder: the shared session budget, the per-UDP-
+// session packet queue length, the idle timeout of a UDP session and the
+// dial/write timeout.
 type forwardLimits struct {
 	sessions, udpQueue int
 	idle, dial         time.Duration
@@ -59,6 +80,8 @@ type forwardLimits struct {
 // buffer per UDP session bound memory independent of client fan-out.
 var defaultForwardLimits = forwardLimits{sessions: 128, udpQueue: 4, idle: 30 * time.Second, dial: 5 * time.Second}
 
+// forwarder accepts tailnet connections and datagrams and relays them to the
+// backing Service within the shared forwardLimits budget.
 type forwarder struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -74,10 +97,20 @@ type forwarder struct {
 	failed    chan error
 }
 
+// newForwarder returns a forwarder bound to ctx, sized from telemetry.limits.
 func newForwarder(ctx context.Context, telemetry *forwardTelemetry) *forwarder {
 	ctx, cancel := context.WithCancel(ctx)
 	limits := telemetry.limits
-	return &forwarder{telemetry: telemetry, ctx: ctx, cancel: cancel, limits: limits, slots: make(chan struct{}, limits.sessions), perPeer: perPeerFlowLimit(limits.sessions), peerFlows: map[netip.Addr]int{}, failed: make(chan error, 1)}
+	return &forwarder{
+		telemetry: telemetry,
+		ctx:       ctx,
+		cancel:    cancel,
+		limits:    limits,
+		slots:     make(chan struct{}, limits.sessions),
+		perPeer:   perPeerFlowLimit(limits.sessions),
+		peerFlows: map[netip.Addr]int{},
+		failed:    make(chan error, 1),
+	}
 }
 
 // perPeerFlowLimit is how many of the shared sessions one tailnet source
@@ -125,43 +158,8 @@ func (f *forwarder) acquirePeer(protocol *flowCounts, peer net.Addr) (netip.Addr
 	return ip, true
 }
 
-// releasePeer returns a flow's shared slot and its per-peer share.
-func (f *forwarder) releasePeer(protocol *flowCounts, ip netip.Addr) {
-	f.release(protocol)
-	if ip.IsValid() {
-		f.releasePeerAddr(ip)
-	}
-}
-
-func (f *forwarder) releasePeerAddr(ip netip.Addr) {
-	f.peerMu.Lock()
-	defer f.peerMu.Unlock()
-	if f.peerFlows[ip] <= 1 {
-		delete(f.peerFlows, ip)
-		return
-	}
-	f.peerFlows[ip]--
-}
-
-func (f *forwarder) Close() {
-	f.closeOnce.Do(func() {
-		f.cancel()
-		for _, listener := range f.listeners {
-			_ = listener.Close()
-		}
-		f.wg.Wait()
-	})
-}
-
-func (f *forwarder) fail(err error) {
-	if f.ctx.Err() == nil {
-		select {
-		case f.failed <- err:
-		default:
-		}
-	}
-}
-
+// acquire takes one shared session slot, or counts a rejection and reports
+// false when the budget is exhausted.
 func (f *forwarder) acquire(protocol *flowCounts) bool {
 	select {
 	case f.slots <- struct{}{}:
@@ -173,6 +171,55 @@ func (f *forwarder) acquire(protocol *flowCounts) bool {
 	}
 }
 
+// releasePeer returns a flow's shared slot and its per-peer share.
+func (f *forwarder) releasePeer(protocol *flowCounts, ip netip.Addr) {
+	f.release(protocol)
+	if ip.IsValid() {
+		f.releasePeerAddr(ip)
+	}
+}
+
+// release returns the slot taken by acquire.
+func (f *forwarder) release(protocol *flowCounts) {
+	protocol.active.Add(-1)
+	<-f.slots
+}
+
+// releasePeerAddr drops one flow from ip's per-peer count.
+func (f *forwarder) releasePeerAddr(ip netip.Addr) {
+	f.peerMu.Lock()
+	defer f.peerMu.Unlock()
+	if f.peerFlows[ip] <= 1 {
+		delete(f.peerFlows, ip)
+		return
+	}
+	f.peerFlows[ip]--
+}
+
+// Close stops the forwarder: it cancels in-flight flows, closes the listeners
+// and waits for every goroutine. It is safe to call more than once.
+func (f *forwarder) Close() {
+	f.closeOnce.Do(func() {
+		f.cancel()
+		for _, listener := range f.listeners {
+			_ = listener.Close()
+		}
+		f.wg.Wait()
+	})
+}
+
+// fail reports a fatal listener error to f.failed unless the forwarder is
+// already shutting down. Only the first error is kept.
+func (f *forwarder) fail(err error) {
+	if f.ctx.Err() == nil {
+		select {
+		case f.failed <- err:
+		default:
+		}
+	}
+}
+
+// serveTCP accepts connections on listener and proxies each to target.
 func (f *forwarder) serveTCP(listener net.Listener, target string) {
 	f.listeners = append(f.listeners, listener)
 	f.wg.Add(1)
@@ -199,6 +246,8 @@ func (f *forwarder) serveTCP(listener net.Listener, target string) {
 	}()
 }
 
+// proxyTCP copies bytes both ways between client and a fresh connection to
+// target until either side closes, idles out or the forwarder shuts down.
 func (f *forwarder) proxyTCP(client net.Conn, target string) {
 	defer func() { _ = client.Close() }()
 	stopClient := context.AfterFunc(f.ctx, func() { _ = client.Close() })
@@ -211,49 +260,59 @@ func (f *forwarder) proxyTCP(client net.Conn, target string) {
 	stopUpstream := context.AfterFunc(f.ctx, func() { _ = upstream.Close() })
 	defer stopUpstream()
 	// Activity in either direction refreshes each socket's idle timeout.
-	a := &idleConn{Conn: client, idle: 5 * time.Minute}
-	b := &idleConn{Conn: upstream, idle: 5 * time.Minute}
+	a := &idleConn{Conn: client, idle: proxyIdleTimeout}
+	b := &idleConn{Conn: upstream, idle: proxyIdleTimeout}
 	done := make(chan struct{})
-	go func() { _, _ = io.CopyBuffer(b, a, make([]byte, 32*1024)); closeWrite(upstream); close(done) }()
-	_, _ = io.CopyBuffer(a, b, make([]byte, 32*1024))
+	go func() {
+		_, _ = io.CopyBuffer(b, a, make([]byte, copyBufferSize))
+		closeWrite(upstream)
+		close(done)
+	}()
+	_, _ = io.CopyBuffer(a, b, make([]byte, copyBufferSize))
 	closeWrite(client)
 	_ = upstream.Close()
 	_ = client.Close()
 	<-done
 }
 
+// closeWrite half-closes conn when it supports it, so the peer sees EOF while
+// the other direction keeps draining.
 func closeWrite(conn net.Conn) {
 	if half, ok := conn.(interface{ CloseWrite() error }); ok {
 		_ = half.CloseWrite()
 	}
 }
 
+// idleConn refreshes the connection deadline before every read and write, so
+// the idle timeout applies only to a connection with no traffic.
 type idleConn struct {
 	net.Conn
 	idle time.Duration
 }
 
+// Read extends the idle deadline, then reads.
 func (c *idleConn) Read(p []byte) (int, error) {
 	_ = c.SetDeadline(time.Now().Add(c.idle))
 	return c.Conn.Read(p)
 }
+
+// Write extends the idle deadline, then writes.
 func (c *idleConn) Write(p []byte) (int, error) {
 	_ = c.SetDeadline(time.Now().Add(c.idle))
 	return c.Conn.Write(p)
 }
 
-func (f *forwarder) release(protocol *flowCounts) {
-	protocol.active.Add(-1)
-	<-f.slots
-}
-
+// udpPacket is one queued client datagram and the time it arrived, used to
+// measure forwarding latency.
 type udpPacket struct {
 	data     []byte
 	received time.Time
 }
 
+// udpForwardSession is the bounded packet queue of one client address.
 type udpForwardSession struct{ packets chan udpPacket }
 
+// enqueue queues p for s, or counts a drop when the queue is full.
 func (f *forwarder) enqueue(s *udpForwardSession, p []byte, received time.Time) {
 	// Only the receive loop enqueues. Check space before copying the payload.
 	if len(s.packets) == cap(s.packets) {
@@ -263,6 +322,8 @@ func (f *forwarder) enqueue(s *udpForwardSession, p []byte, received time.Time) 
 	s.packets <- udpPacket{data: append([]byte(nil), p...), received: received}
 }
 
+// serveUDP reads datagrams from listener and hands each to the session of its
+// sender, creating the session (and its upstream relay) within the budget.
 func (f *forwarder) serveUDP(listener net.PacketConn, target string) {
 	f.listeners = append(f.listeners, listener)
 	f.wg.Add(1)
@@ -270,14 +331,14 @@ func (f *forwarder) serveUDP(listener net.PacketConn, target string) {
 		defer f.wg.Done()
 		var mu sync.Mutex
 		sessions := map[string]*udpForwardSession{}
-		buf := make([]byte, 65536)
+		buf := make([]byte, udpBufferSize)
 		for {
 			n, peer, err := listener.ReadFrom(buf)
 			if err != nil {
 				f.fail(fmt.Errorf("UDP listener: %w", err))
 				return
 			}
-			if n > 65507 || f.ctx.Err() != nil {
+			if n > maxUDPPayload || f.ctx.Err() != nil {
 				continue
 			}
 			received := time.Now()
@@ -309,6 +370,8 @@ func (f *forwarder) serveUDP(listener net.PacketConn, target string) {
 	}()
 }
 
+// proxyUDP relays one client's datagrams to target and the replies back to
+// peer until the session idles out, the upstream fails or the forwarder stops.
 func (f *forwarder) proxyUDP(listener net.PacketConn, peer net.Addr, packets <-chan udpPacket, target string) {
 	upstream, err := (&net.Dialer{Timeout: f.limits.dial}).DialContext(f.ctx, "udp", target)
 	if err != nil {
@@ -320,7 +383,7 @@ func (f *forwarder) proxyUDP(listener net.PacketConn, peer net.Addr, packets <-c
 	_ = upstream.SetReadDeadline(time.Now().Add(f.limits.idle))
 	go func() {
 		defer close(done)
-		buf := make([]byte, 65536)
+		buf := make([]byte, udpBufferSize)
 		for {
 			n, err := upstream.Read(buf)
 			if err != nil {
@@ -330,7 +393,7 @@ func (f *forwarder) proxyUDP(listener net.PacketConn, peer net.Addr, packets <-c
 			// Server-originated traffic is activity too, even when the client
 			// sends nothing after joining this UDP session.
 			_ = upstream.SetReadDeadline(time.Now().Add(f.limits.idle))
-			if n <= 65507 {
+			if n <= maxUDPPayload {
 				_ = listener.SetWriteDeadline(time.Now().Add(f.limits.dial))
 				if _, err := listener.WriteTo(buf[:n], peer); err != nil {
 					return

@@ -2,17 +2,15 @@
 
 > This repository is checked out as the `tunnel/` submodule of [GameplanePanel/Gameplane](https://github.com/GameplanePanel/Gameplane). Paths such as `docs/`, `operator/`, `api/`, `charts/` and `web/` below refer to that repository.
 
-**Status:** pre-v1 (v0.5.0)  
+**Status:** pre-v1  
 **Module / command:** `github.com/GameplanePanel/gameplane/tunnel`  
-**Dependencies:** Go stdlib and `tailscale.com/tsnet` (F-173, #722)
+**Dependencies:** Go stdlib and `tailscale.com/tsnet` (F-173, #722); pinned versions are in `go.mod`
 
 ## Purpose
 
 Relay client supervisor that configures and supervises frp/playit child processes or an embedded Tailscale node. The supervisor runs as a single-replica Deployment per GameServer, reads provider-specific configuration and credentials via environment variables and a mounted Secret, renders provider-specific config files, spawns the relay binary, and supervises it with exponential backoff until context cancellation or an unrecoverable error. The tunnel pod never sleeps — it holds the public relay address across the full GameServer lifecycle so connection attempts can trigger wake-on-connect.
 
 ## Responsibilities
-
-- Expose cached provider evidence as bounded Prometheus gauges on `/metrics` at the existing health port 8091, including known/unknown connection, confirmed forwards/assignment and observation timestamp. Scraping never queries the provider; unknown or stale connection evidence has no `connected` value. Tailscale uses the same snapshot for readiness and metrics. See [`docs/monitoring.md`](https://github.com/GameplanePanel/Gameplane/blob/master/docs/monitoring.md).
 
 1. Parse environment variables to determine the tunnel provider (frp, tailscale, or playit), backing service address, and provider-specific config.
 2. Read provider-specific credentials from the mounted Secret at `/etc/gameplane/tunnel-auth` (read-only).
@@ -24,6 +22,7 @@ Relay client supervisor that configures and supervises frp/playit child processe
 8. Forward SIGTERM for graceful shutdown, waiting up to 10 seconds before SIGKILL.
 9. (Playit only) Poll playitd's IPC control socket for the assigned relay addresses and patch them into the GameServer's `status.tunnelEndpoints`, which the operator validates and merges into `status.endpoints` (see "Playit Address Reporting").
 10. Tailscale readiness requires an online tailnet identity with the requested hostname/tags and all forwarding listeners active. Invalid or denied tags remain not ready; there is no untagged fallback.
+11. Expose cached provider evidence as bounded Prometheus gauges on `/metrics` at the existing health port 8091, including known/unknown connection, confirmed forwards/assignment and observation timestamp. Scraping never queries the provider; unknown or stale connection evidence has no `connected` value. Tailscale uses the same snapshot for readiness and metrics. See [`docs/monitoring.md`](https://github.com/GameplanePanel/Gameplane/blob/master/docs/monitoring.md).
 
 ## Non-goals / boundaries
 
@@ -40,22 +39,46 @@ Relay client supervisor that configures and supervises frp/playit child processe
 
 ```
 tunnel/
-├── main.go              # Entry point; config loading; credential reading; config rendering; relay spawning and supervision
-├── tailscale.go         # Embedded node lifecycle, health and identity checks
-├── tailscale_forward.go # Bounded TCP/UDP bridge to the fixed Service
-├── tailscale_test.go    # Registration configuration and readiness lifecycle
-├── tailscale_forward_test.go # Real TCP/UDP sockets, isolation, limits and shutdown
-├── playit_reporter.go   # playit only: polls playitd's IPC socket for assigned addresses; patches status.tunnelEndpoints
+├── main.go                 # Entry point and run loop; credential reading; config rendering dispatch; relay command building and execution
+├── config.go               # Config struct and loadConfig: env parsing and per-provider validation
+├── ports.go                # parseValidPort: the one decimal port parser (1-65535)
+├── frp.go                  # frp: frpc TOML rendering, BACKING_SERVICE_PORT mapping parser, TOML escaping, UID identity check, frpc admin API health check
+├── playit.go               # playit: secret-path file rendering, health observation from playitd state
+├── playit_ipc.go           # playit: IPC client for playitd's control socket (hello, get_state, frame decoding)
+├── playit_reporter.go      # playit: maps playitd's addresses to backing ports; patches status.tunnelEndpoints; reporter loop
+├── supervise.go            # Relay supervision: attempt lifecycle, health monitor, error classification, exponential backoff
+├── relay_health.go         # Health state and freshness; /healthz, /readyz, /status handlers and server; per-provider health query
+├── relay_metrics.go        # /metrics: bounded relay health gauges
+├── forward_metrics.go      # Tailscale forwarding counters and the UDP latency histogram
+├── tailscale.go            # Embedded tsnet node lifecycle, tag parsing, health and identity checks
+├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
+├── main_test.go            # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; run lifecycle
+├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
+├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
 ├── playit_reporter_test.go # Fake playitd IPC server + httptest API server tests for the reporter
-├── main_test.go         # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; supervision lifecycle
-├── Dockerfile.frp       # Image build for frp provider (sets Version via -ldflags)
-├── Dockerfile.playit    # Image build for playit provider (one image per provider)
-├── Dockerfile.tailscale # Image build for tailscale provider
-├── go.mod              # Pinned tsnet dependency; go.sum records the transitive graph
-└── .testcoverage.yml    # 70% coverage gate
+├── tailscale_test.go       # Registration configuration and readiness lifecycle
+├── tailscale_retry_test.go # Retry escalation and health confirmation across attempts
+├── tailscale_forward_test.go # Real TCP/UDP sockets, isolation, limits, metrics and shutdown
+├── helpers_test.go         # Table tests for small pure helpers (peer address, tailnet readiness, port parsing, latency buckets, metrics text, retry waits)
+├── cmd/relay-load/         # Benchmark driver: open-loop UDP load against targets, or a UDP echo server
+│   ├── main.go
+│   ├── main_test.go        # End-to-end measurement against the echo server
+│   └── run_test.go         # run() error paths and serveEcho behaviour
+├── internal/relayload/     # Load measurement: profile validation, open-loop sender, RTT/jitter percentiles
+│   ├── load.go
+│   └── load_test.go
+├── bench/                  # frp_udp.py: UDP echo comparison against a real frpc/frps; results/ holds recorded series
+├── frpc/                   # Separate module (go.mod, go.sum) that pins frp and newer x/net and x/crypto; Dockerfile.frp builds frpc from it; CI scans the built frpc binary with govulncheck because the shared `govulncheck ./...` run does not cover this nested module
+├── system-deps.toml        # System packages the dev container profiles install for this repository
+├── README.md, specs.md     # Overview and this contract
+├── AGENTS.md, CLAUDE.md    # Contributor and AI assistant rules
+├── .github/                # CI caller of Gameplane's shared workflow, Dependabot
+├── Dockerfile.frp          # Image build for frp provider (sets Version via -ldflags)
+├── Dockerfile.playit       # Image build for playit provider (one image per provider)
+├── Dockerfile.tailscale    # Image build for tailscale provider
+├── go.mod                  # Pinned tsnet dependency; go.sum records the transitive graph
+└── .testcoverage.yml       # 70% coverage gate
 ```
-
-One executable module. Besides the files above it holds the relay health and metrics files (`relay_health.go`, `relay_metrics.go`, `forward_metrics.go`), the benchmark driver (`cmd/relay-load/`, `internal/relayload/`, `bench/`) and the separate `frpc/` module that `Dockerfile.frp` builds frpc from.
 
 ## External Interface / Contracts
 
@@ -110,7 +133,7 @@ All binary paths are fixed constants, not configurable. Secrets are never passed
 
 ### Playit Address Reporting (F-174)
 
-playit.gg assigns a tunnel's public address server-side, so the supervisor learns it at runtime (`playit_reporter.go`) and reports it back:
+playit.gg assigns a tunnel's public address server-side, so the supervisor learns it at runtime (`playit_reporter.go`, with the IPC client in `playit_ipc.go`) and reports it back:
 
 1. `playitd` is started with `--socket-path /tmp/gameplane-tunnel-playitd.sock`. Its Linux default, `/run/playit/playitd.sock`, can't be created by the non-root distroless image. `playitd` chmods the socket to `0660` under its own uid (65532), which the supervisor shares.
 2. A goroutine started by `run` polls that socket with playitd's IPC protocol (playit-agent v1.0.10, `packages/playit-ipc`). The protocol is newline-delimited JSON over a Unix stream socket. The server sends `{"message_kind":"hello","data":{"protocol":{"ipc_version":2,...}}}`. The client then sends `{"ipc_version":2,"request_id":1,"request":{"type":"get_state"}}`. The reply is `{"message_kind":"response","data":{...,"response":{"type":"state","data":{"state":"running","data":{"tunnels":[{"display_address","destination","is_disabled",...}]}}}}}`. Any IPC version other than 2 is treated as an error.
@@ -141,7 +164,7 @@ The disposable integration procedure in [tailscale-forwarding-integration.md](ht
 
 2. **Credentials are never passed via command-line.** frp embeds credentials in a private config file, playitd reads a secret file via `--secret-path`, and tsnet receives its key in memory. This guards against argv scraping and satisfies gosec's G204 (subprocess argument constant verification).
 
-3. **Exponential backoff is capped and unshed.** On transient failure, retry delays follow 2^n seconds (1s, 2s, 4s, ..., 256s) capped at 300 seconds (5 minutes). No jitter is added because each pod runs a single replica against its own relay connection; jitter spreads out a thundering herd, not a singleton.
+3. **Exponential backoff is capped, with no jitter.** On transient failure, retry delays follow 2^n seconds (1s, 2s, 4s, ..., 256s) capped at 300 seconds (5 minutes). No jitter is added because each pod runs a single replica against its own relay connection; jitter spreads out a thundering herd, not a singleton.
 
 4. **Exit codes 126/127 and permission errors are unrecoverable.** Exit code 126 (permission denied) and 127 (command not found) indicate misconfiguration, missing binaries, or permission issues. Any error message containing "permission denied" is treated as unrecoverable. All other exit codes trigger backoff retry.
 
@@ -233,10 +256,10 @@ When the pod receives SIGTERM (e.g., during cluster shutdown or pod deletion):
 ## Dependencies
 
 **Internal:** None  
-**External:** `tailscale.com/tsnet` v1.104.7 and Go stdlib. The playit status patch uses plain `net/http` against the API server without adding client-go.
-**Go version:** 1.27.4+ (the minimum required by Tailscale v1.104.7)
+**External:** `tailscale.com/tsnet` and Go stdlib; `go.mod` pins the tsnet version and `go.sum` its transitive graph. The playit status patch uses plain `net/http` against the API server without adding client-go.
+**Go version:** the `go` directive in `go.mod` (1.27.4), which is the minimum Tailscale requires.
 
-The maintainer explicitly approved ending the stdlib-only policy for tsnet in #722. Version 1.104.2 preserves the upstream Tailscale security update while retaining the embedded TCP/UDP forwarding implementation. CI resolves the latest Go 1.27 patch; the workspace and tunnel module require at least Go 1.27.4, and tunnel image builders use Go 1.27.4. Track future tsnet/security updates through go.mod/go.sum. frpc and playitd remain external binaries.
+The maintainer explicitly approved ending the stdlib-only policy for tsnet in #722. CI resolves the latest Go 1.27 patch; the tunnel module requires at least the Go version in `go.mod`. The tunnel image builders (every `golang:` stage of `Dockerfile.frp`, `Dockerfile.tailscale` and `Dockerfile.playit`) are pinned to Go 1.27.5, the first patch release with the GO-2026-7051 standard library fix, so shipped binaries are not compiled with an older toolchain; raise the pin together with the next stdlib advisory fix. Track tsnet and security updates through `go.mod`/`go.sum` (Dependabot raises them). frpc and playitd remain external binaries.
 
 ## Security Considerations
 
@@ -264,7 +287,10 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Config rendering:** frp and playit tests verify private file formats, escaping, credential delivery and invalid mappings.
 - **Command building:** frp/playit tests check argv and fixed paths.
 - **Tailscale:** local socket regressions cover bidirectional TCP/UDP, peer isolation, shared session limits, idle eviction and shutdown. Lifecycle tests cover hostname/tag configuration, denied registration/tags, dual-stack listener creation, partial bind cleanup, online/offline readiness and hostname collisions. Operator tests verify protocol projection, readiness generation/probe requirements, unsupported protocols and EmptyDir/Recreate deployment wiring.
-- **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap` verify delay calculations and the 300-second cap.
+- **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.
+- **Relay health and metrics** (`relay_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery` and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
+- **Helpers** (`helpers_test.go`): table tests for `peerAddr`, `tailnetReady`, `checkTailnetHostname`, `tailnetHealthObservation`, the latency histogram buckets, the exact `writeMetrics` text, port parsing (`parseValidPort`, `parsePort`, `parsePortNumber`, `destinationPort`), `validFrpIdentity`, `splitFrpMapping` and the retry waits.
+- **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths. Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
 - **Tailnet retry health:** production and retry regressions share `tailnetRetryObserver`. Tests verify failed authentication, denied tags and listener failures never record a ready observation or reset escalation, and only continuous fresh health resets the delay.
 - **Tailscale retry recovery:** `TestTailnetRetryHealthRequiresContinuousConfirmation`, `TestTailnetRetryObserverConfirmedSessionClosesListeners`, and `TestTailnetFailedAttemptsCannotResetRetryEscalation` cover sustained health, short sessions, offline interruptions, stale observations, failed registration/listener setup, and cancellation with listener teardown. Observation times are explicit, so the one-minute reset contract does not require a wall-clock minute in CI.
 - **Error classification:** `TestIsUnrecoverable` verifies that exit codes 126/127 and "permission denied" errors are unrecoverable, and that other errors trigger retry.
@@ -292,8 +318,9 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 
 ## Relay health and identity contract (#721, #723)
 
-`relay_health.go` owns the frp/Playit wrapper health interface and supervised
-attempt lifecycle. `/healthz`, `/readyz` and `/status` listen on Pod TCP 8091.
+`relay_health.go` owns the wrapper health state and its HTTP interface, `supervise.go`
+the supervised attempt lifecycle, and `frp.go` / `playit.go` the provider health
+observations. `/healthz`, `/readyz` and `/status` listen on Pod TCP 8091.
 The startup probe checks wrapper liveness; frp's readiness probe requires actual
 provider evidence. Playit Pod readiness uses `/healthz`, independently of its
 unknown relay connection. No liveness probe restarts a healthy wrapper for a provider

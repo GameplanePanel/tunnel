@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// relayGauge is one boolean gauge in the metrics exposition, written as 0 or 1.
+type relayGauge struct {
+	name, help string
+	value      bool
+}
+
 // Fixed metric names and a closed state enum make the small exposition bounded.
 // Scraping never polls a provider. Unknown connection is not encoded as down.
 func relayMetrics(h *relayHealth) http.Handler {
@@ -17,11 +23,8 @@ func relayMetrics(h *relayHealth) http.Handler {
 		now := time.Now()
 		snapshot := h.snapshot(now)
 		checked := snapshot.checked
-		known := snapshot.Connection == "connected" || snapshot.Connection == "unavailable"
-		gauges := []struct {
-			name, help string
-			value      bool
-		}{
+		known := snapshot.Connection == connConnected || snapshot.Connection == connUnavailable
+		gauges := []relayGauge{
 			{"gameplane_tunnel_forward_metrics_supported", "Whether the supervisor observes data-plane forwarding.", h.forwarding != nil},
 			{"gameplane_tunnel_connection_supported", "Whether the provider can report live connection health.", !h.connectionUnsupported},
 			{"gameplane_tunnel_ready", "Whether the relay and all configured forwards are confirmed ready.", snapshot.Ready},
@@ -30,10 +33,7 @@ func relayMetrics(h *relayHealth) http.Handler {
 			{"gameplane_tunnel_endpoint_assigned", "Whether the configured endpoint is assigned.", snapshot.Assigned},
 		}
 		if known {
-			gauges = append(gauges, struct {
-				name, help string
-				value      bool
-			}{"gameplane_tunnel_connected", "Whether the relay is connected; absent when unknown.", snapshot.Connection == "connected"})
+			gauges = append(gauges, relayGauge{"gameplane_tunnel_connected", "Whether the relay is connected; absent when unknown.", snapshot.Connection == connConnected})
 		}
 		for _, g := range gauges {
 			n := 0

@@ -34,13 +34,30 @@ type Result struct {
 	RTTP95ms, RTTP99ms, JitterP95ms, JitterP99ms *float64
 }
 
+// Profile bounds enforced by validate.
+const (
+	minClients   = 1
+	maxClients   = 512
+	minHz        = 1
+	maxHz        = 1000
+	minBytes     = 16
+	maxBytes     = 1400
+	minSeconds   = 1
+	maxSeconds   = 300
+	maxSampleCap = 2_000_000
+)
+
+// validate rejects profiles outside the supported bounds, including those that
+// would record more than maxSampleCap samples in total.
 func (p Profile) validate() error {
-	if p.Clients < 1 || p.Clients > 512 || p.Hz < 1 || p.Hz > 1000 || p.Bytes < 16 || p.Bytes > 1400 || p.Seconds < 1 || p.Seconds > 300 || p.Clients*p.Hz*p.Seconds > 2_000_000 {
+	if p.Clients < minClients || p.Clients > maxClients || p.Hz < minHz || p.Hz > maxHz || p.Bytes < minBytes || p.Bytes > maxBytes || p.Seconds < minSeconds || p.Seconds > maxSeconds || p.Clients*p.Hz*p.Seconds > maxSampleCap {
 		return errors.New("need 1-512 clients, 1-1000 Hz, 16-1400 bytes, 1-300 seconds, at most 2 million samples")
 	}
 	return nil
 }
 
+// clientResult is one client's outcome: packets sent, ticks skipped as late,
+// and the per-sequence round-trip times (zero for no reply).
 type clientResult struct {
 	sent, late int
 	rtt        []time.Duration
@@ -112,6 +129,8 @@ func Measure(ctx context.Context, endpoint string, p Profile) (Result, error) {
 	return result, nil
 }
 
+// percentiles returns the nearest-rank 95th and 99th percentiles of samples,
+// sorting them in place, or nil, nil when samples is empty.
 func percentiles(samples []float64) (*float64, *float64) {
 	if len(samples) == 0 {
 		return nil, nil
@@ -120,6 +139,8 @@ func percentiles(samples []float64) (*float64, *float64) {
 	return &samples[(95*len(samples)+99)/100-1], &samples[(99*len(samples)+99)/100-1]
 }
 
+// drive sends one client's paced packets on c from start until the profile is
+// exhausted or ctx ends, while a reader goroutine records matching replies.
 func drive(ctx context.Context, c *net.UDPConn, p Profile, start time.Time, id [8]byte, client int) clientResult {
 	n := p.Hz * p.Seconds
 	result := clientResult{rtt: make([]time.Duration, n)}
