@@ -14,6 +14,21 @@ const (
 	healthPollInterval = 2 * time.Second
 	healthStaleAfter   = 10 * time.Second
 	healthyResetAfter  = time.Minute
+
+	// healthQueryTimeout bounds one provider health query.
+	healthQueryTimeout = 2 * time.Second
+
+	// relayHealthAddr is the health and metrics listen address every
+	// provider serves on (Pod TCP 8091).
+	relayHealthAddr = ":8091"
+)
+
+// Connection states a relayObservation may carry; a closed set so the health
+// endpoint and metrics never expose provider text.
+const (
+	connConnected   = "connected"
+	connUnknown     = "unknown"
+	connUnavailable = "unavailable"
 )
 
 // Only closed-set, non-sensitive state reaches the health endpoint. Never put
@@ -25,7 +40,7 @@ type relayObservation struct {
 }
 
 func (o relayObservation) ready() bool {
-	return o.Connection == "connected" && o.Forwards && o.Assigned
+	return o.Connection == connConnected && o.Forwards && o.Assigned
 }
 
 type relaySnapshot struct {
@@ -48,7 +63,7 @@ func (h *relayHealth) clear() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.supervisorUnavailable = false
-	h.observation = relayObservation{Connection: "unknown"}
+	h.observation = relayObservation{Connection: connUnknown}
 	h.checked, h.healthySince = time.Time{}, time.Time{}
 }
 
@@ -58,7 +73,7 @@ func (h *relayHealth) markUnavailable() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.supervisorUnavailable = true
-	h.observation = relayObservation{Connection: "unavailable"}
+	h.observation = relayObservation{Connection: connUnavailable}
 	h.checked, h.healthySince = time.Time{}, time.Time{}
 }
 
@@ -87,10 +102,10 @@ func (h *relayHealth) snapshot(now time.Time) relaySnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.supervisorUnavailable {
-		return relaySnapshot{relayObservation: relayObservation{Connection: "unavailable"}}
+		return relaySnapshot{relayObservation: relayObservation{Connection: connUnavailable}}
 	}
 	if h.checked.IsZero() || now.Sub(h.checked) >= healthStaleAfter {
-		return relaySnapshot{relayObservation: relayObservation{Connection: "unknown"}}
+		return relaySnapshot{relayObservation: relayObservation{Connection: connUnknown}}
 	}
 	return relaySnapshot{relayObservation: h.observation, Ready: h.observation.ready(), checked: h.checked}
 }
@@ -120,7 +135,7 @@ func newRelayHealthServer(h *relayHealth) *http.Server {
 }
 
 func startRelayHealth(ctx context.Context, h *relayHealth) (func(), error) {
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":8091")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", relayHealthAddr)
 	if err != nil {
 		return nil, fmt.Errorf("relay health listener: %w", err)
 	}
@@ -131,23 +146,23 @@ func startRelayHealth(ctx context.Context, h *relayHealth) (func(), error) {
 }
 
 func relayHealthCheck(cfg Config, credential string) relayCheck {
-	if cfg.TunnelType == "frp" {
+	if cfg.TunnelType == providerFrp {
 		// No environment proxy or redirects: the admin credential is restricted
 		// to this process's loopback frpc endpoint.
-		client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: healthQueryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		return func(ctx context.Context) relayObservation {
 			return checkFrpHealth(ctx, client, frpHealthURL, cfg, credential)
 		}
 	}
-	if cfg.TunnelType == "playit" {
+	if cfg.TunnelType == providerPlayit {
 		ports, err := parseBackingPorts(cfg.BackingServicePorts)
 		return func(ctx context.Context) relayObservation {
 			if err != nil {
-				return relayObservation{Connection: "unknown"}
+				return relayObservation{Connection: connUnknown}
 			}
 			state, err := queryPlayitState(ctx, playitSocketPath)
 			if err != nil {
-				return relayObservation{Connection: "unknown"}
+				return relayObservation{Connection: connUnknown}
 			}
 			return playitHealthObservation(state, ports)
 		}

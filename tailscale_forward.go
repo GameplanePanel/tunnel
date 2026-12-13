@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+const (
+	// maxTailscalePorts caps the advertised ports one Tailscale node forwards.
+	maxTailscalePorts = 32
+
+	// proxyIdleTimeout closes a TCP flow with no traffic in either direction.
+	proxyIdleTimeout = 5 * time.Minute
+
+	// copyBufferSize is the per-direction TCP copy buffer.
+	copyBufferSize = 32 * 1024
+
+	// maxUDPPayload is the largest UDP datagram payload (IPv4); larger
+	// datagrams are dropped. udpBufferSize leaves room for a full receive.
+	maxUDPPayload = 65507
+	udpBufferSize = 65536
+)
+
 type forwardPort struct{ network, port, target string }
 
 // The operator supplies only advertised ports and this exact Service. No client
@@ -22,8 +38,8 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 		return nil, errors.New("tailscale target must be the GameServer's backing Service DNS")
 	}
 	entries := strings.Split(cfg.BackingServicePorts, ",")
-	if len(entries) > 32 {
-		return nil, errors.New("tailscale supports at most 32 advertised ports")
+	if len(entries) > maxTailscalePorts {
+		return nil, fmt.Errorf("tailscale supports at most %d advertised ports", maxTailscalePorts)
 	}
 	ports := make([]forwardPort, 0, len(entries))
 	seen := map[string]bool{}
@@ -33,7 +49,7 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 			return nil, fmt.Errorf("tailscale port %q must be name:port:tcp or name:port:udp; update the operator and tunnel images together", entry)
 		}
 		port, err := strconv.Atoi(parts[1])
-		if err != nil || port < 1 || port > 65535 {
+		if err != nil || port < minPort || port > maxPort {
 			return nil, fmt.Errorf("invalid Tailscale port %q", entry)
 		}
 		if parts[2] != "tcp" && parts[2] != "udp" {
@@ -216,11 +232,11 @@ func (f *forwarder) proxyTCP(client net.Conn, target string) {
 	stopUpstream := context.AfterFunc(f.ctx, func() { _ = upstream.Close() })
 	defer stopUpstream()
 	// Activity in either direction refreshes each socket's idle timeout.
-	a := &idleConn{Conn: client, idle: 5 * time.Minute}
-	b := &idleConn{Conn: upstream, idle: 5 * time.Minute}
+	a := &idleConn{Conn: client, idle: proxyIdleTimeout}
+	b := &idleConn{Conn: upstream, idle: proxyIdleTimeout}
 	done := make(chan struct{})
-	go func() { _, _ = io.CopyBuffer(b, a, make([]byte, 32*1024)); closeWrite(upstream); close(done) }()
-	_, _ = io.CopyBuffer(a, b, make([]byte, 32*1024))
+	go func() { _, _ = io.CopyBuffer(b, a, make([]byte, copyBufferSize)); closeWrite(upstream); close(done) }()
+	_, _ = io.CopyBuffer(a, b, make([]byte, copyBufferSize))
 	closeWrite(client)
 	_ = upstream.Close()
 	_ = client.Close()
@@ -271,14 +287,14 @@ func (f *forwarder) serveUDP(listener net.PacketConn, target string) {
 		defer f.wg.Done()
 		var mu sync.Mutex
 		sessions := map[string]*udpForwardSession{}
-		buf := make([]byte, 65536)
+		buf := make([]byte, udpBufferSize)
 		for {
 			n, peer, err := listener.ReadFrom(buf)
 			if err != nil {
 				f.fail(fmt.Errorf("UDP listener: %w", err))
 				return
 			}
-			if n > 65507 || f.ctx.Err() != nil {
+			if n > maxUDPPayload || f.ctx.Err() != nil {
 				continue
 			}
 			received := time.Now()
@@ -321,7 +337,7 @@ func (f *forwarder) proxyUDP(listener net.PacketConn, peer net.Addr, packets <-c
 	_ = upstream.SetReadDeadline(time.Now().Add(f.limits.idle))
 	go func() {
 		defer close(done)
-		buf := make([]byte, 65536)
+		buf := make([]byte, udpBufferSize)
 		for {
 			n, err := upstream.Read(buf)
 			if err != nil {
@@ -331,7 +347,7 @@ func (f *forwarder) proxyUDP(listener net.PacketConn, peer net.Addr, packets <-c
 			// Server-originated traffic is activity too, even when the client
 			// sends nothing after joining this UDP session.
 			_ = upstream.SetReadDeadline(time.Now().Add(f.limits.idle))
-			if n <= 65507 {
+			if n <= maxUDPPayload {
 				_ = listener.SetWriteDeadline(time.Now().Add(f.limits.dial))
 				if _, err := listener.WriteTo(buf[:n], peer); err != nil {
 					return

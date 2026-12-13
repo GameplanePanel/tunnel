@@ -16,7 +16,17 @@ import (
 	"tailscale.com/tsnet"
 )
 
-const tailscaleStateDir = "/var/lib/gameplane-tailscale"
+const (
+	tailscaleStateDir = "/var/lib/gameplane-tailscale"
+
+	// tailnetUpTimeout bounds one attempt to join the tailnet.
+	tailnetUpTimeout = 2 * time.Minute
+
+	// tailnetStatusPoll is how often a serving node's status is re-checked;
+	// tailnetStatusTimeout bounds each of those checks.
+	tailnetStatusPoll    = 2 * time.Second
+	tailnetStatusTimeout = 2 * time.Second
+)
 
 type tailnetNode interface {
 	Up(context.Context) (*ipnstate.Status, error)
@@ -80,7 +90,7 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 	}
 	var ready atomic.Bool
 	healthHistory := &relayHealth{forwarding: &forwardTelemetry{limits: cfg.ForwardLimits}}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", ":8091")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", relayHealthAddr)
 	if err != nil {
 		return fmt.Errorf("tailscale health listener: %w", err)
 	}
@@ -94,7 +104,7 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 		if err != nil {
 			return err
 		}
-		err = serveTailnetWithHealth(ctx, embeddedTailnet{server}, tags, ports, &ready, 2*time.Second, healthHistory, backoff)
+		err = serveTailnetWithHealth(ctx, embeddedTailnet{server}, tags, ports, &ready, tailnetStatusPoll, healthHistory, backoff)
 		ready.Store(false)
 		_ = server.Close()
 		if ctx.Err() != nil {
@@ -144,11 +154,11 @@ func tailnetRetryObserver(history *relayHealth, backoff *exponentialBackoff, now
 
 func tailnetHealthObservation(healthy bool) relayObservation {
 	if healthy {
-		return relayObservation{Connection: "connected", Forwards: true, Assigned: true}
+		return relayObservation{Connection: connConnected, Forwards: true, Assigned: true}
 	}
 	// Unlike Playit's cached assignment, tsnet provides an observed failure.
 	// Keep it known so an outage raises the unavailable alert.
-	return relayObservation{Connection: "unavailable"}
+	return relayObservation{Connection: connUnavailable}
 }
 
 func tailnetReady(status *ipnstate.Status, tags []string) bool {
@@ -169,7 +179,7 @@ func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, 
 	if observe != nil {
 		defer observe(false)
 	}
-	upCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	upCtx, cancel := context.WithTimeout(ctx, tailnetUpTimeout)
 	status, err := node.Up(upCtx)
 	cancel()
 	if err != nil {
@@ -216,7 +226,7 @@ func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, 
 		case err := <-f.failed:
 			return err
 		case <-ticker.C:
-			statusCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			statusCtx, cancel := context.WithTimeout(ctx, tailnetStatusTimeout)
 			status, err := node.Status(statusCtx)
 			cancel()
 			healthy := err == nil && tailnetReady(status, tags)

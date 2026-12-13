@@ -30,6 +30,21 @@ type Config struct {
 	// BackingServicePorts shared with Tailscale
 }
 
+// Valid TCP/UDP port range and the frp default when FRP_SERVER_PORT is unset.
+const (
+	minPort              = 1
+	maxPort              = 65535
+	defaultFrpServerPort = 7000
+)
+
+// Upper bounds for the Tailscale forwarding options. The session budget is
+// sessions*(1+udpQueue) and caps the memory the forwarder may hold.
+const (
+	maxTailscaleSessions = 256
+	maxTailscaleUDPQueue = 16
+	maxTailscaleBudget   = 640
+)
+
 // loadConfig reads and validates the tunnel's configuration via getenv.
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
@@ -54,7 +69,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	}
 
 	switch cfg.TunnelType {
-	case "frp":
+	case providerFrp:
 		if !validFrpIdentity(cfg.GameServerUID) {
 			return Config{}, errors.New("GAMESERVER_UID must be a nonempty alphanumeric or hyphen identity for frp; update the operator and tunnel images together")
 		}
@@ -65,10 +80,10 @@ func loadConfig(getenv func(string) string) (Config, error) {
 
 		portStr := getenv("FRP_SERVER_PORT")
 		if portStr == "" {
-			cfg.FrpServerPort = 7000
+			cfg.FrpServerPort = defaultFrpServerPort
 		} else {
 			port, err := strconv.Atoi(portStr)
-			if err != nil || port < 1 || port > 65535 {
+			if err != nil || port < minPort || port > maxPort {
 				return Config{}, fmt.Errorf("invalid FRP_SERVER_PORT: %q", portStr)
 			}
 			cfg.FrpServerPort = port
@@ -79,7 +94,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BACKING_SERVICE_PORT is required for frp provider")
 		}
 
-	case "tailscale":
+	case providerTailscale:
 		cfg.TailscaleHostname = getenv("TAILSCALE_HOSTNAME")
 		if cfg.TailscaleHostname == "" {
 			return Config{}, errors.New("TAILSCALE_HOSTNAME is required for tailscale provider")
@@ -91,8 +106,8 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			value *int
 			max   int
 		}{
-			{"TAILSCALE_MAX_SESSIONS", &cfg.ForwardLimits.sessions, 256},
-			{"TAILSCALE_UDP_QUEUE", &cfg.ForwardLimits.udpQueue, 16},
+			{"TAILSCALE_MAX_SESSIONS", &cfg.ForwardLimits.sessions, maxTailscaleSessions},
+			{"TAILSCALE_UDP_QUEUE", &cfg.ForwardLimits.udpQueue, maxTailscaleUDPQueue},
 		} {
 			if raw := getenv(option.key); raw != "" {
 				n, err := strconv.Atoi(raw)
@@ -102,8 +117,8 @@ func loadConfig(getenv func(string) string) (Config, error) {
 				*option.value = n
 			}
 		}
-		if cfg.ForwardLimits.sessions*(1+cfg.ForwardLimits.udpQueue) > 640 {
-			return Config{}, errors.New("configured Tailscale sessions times (UDP queue + 1) must not exceed 640")
+		if cfg.ForwardLimits.sessions*(1+cfg.ForwardLimits.udpQueue) > maxTailscaleBudget {
+			return Config{}, fmt.Errorf("configured Tailscale sessions times (UDP queue + 1) must not exceed %d", maxTailscaleBudget)
 		}
 
 		cfg.BackingServicePorts = getenv("BACKING_SERVICE_PORTS")
@@ -111,7 +126,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BACKING_SERVICE_PORTS is required for tailscale provider")
 		}
 
-	case "playit":
+	case providerPlayit:
 		cfg.PlayitTunnelName = getenv("PLAYIT_TUNNEL_NAME")
 		if cfg.PlayitTunnelName == "" {
 			return Config{}, errors.New("PLAYIT_TUNNEL_NAME is required for playit provider")

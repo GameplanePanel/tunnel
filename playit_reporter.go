@@ -26,6 +26,10 @@ const (
 	// maxTunnelEndpoints mirrors the CRD's MaxItems=32 on tunnelEndpoints.
 	maxTunnelEndpoints = 32
 
+	// maxErrorBodyBytes caps how much of a failed status-patch response is
+	// read into the returned error.
+	maxErrorBodyBytes = 512
+
 	// serviceAccountMountDir is the standard in-cluster ServiceAccount
 	// mount (projected token, CA bundle).
 	serviceAccountMountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -54,7 +58,7 @@ type backingPort struct {
 // parsePort parses a decimal TCP/UDP port number (1-65535).
 func parsePort(s string) (int32, bool) {
 	v, err := strconv.ParseInt(s, 10, 32)
-	if err != nil || v < 1 || v > 65535 {
+	if err != nil || v < minPort || v > maxPort {
 		return 0, false
 	}
 	return int32(v), true
@@ -140,7 +144,7 @@ func playitEndpoints(tunnels []playitTunnel, ports []backingPort) []tunnelEndpoi
 			Name:           match.name,
 			Host:           host,
 			Port:           port,
-			TunnelProvider: "playit",
+			TunnelProvider: providerPlayit,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -237,7 +241,7 @@ func (p *kubeStatusPatcher) PatchTunnelEndpoints(ctx context.Context, eps []tunn
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return fmt.Errorf("patch gameserver status: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return nil

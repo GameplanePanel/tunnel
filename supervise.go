@@ -48,7 +48,7 @@ func monitorRelay(ctx context.Context, h *relayHealth, check relayCheck, backoff
 		return
 	}
 	for ctx.Err() == nil {
-		queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		queryCtx, cancel := context.WithTimeout(ctx, healthQueryTimeout)
 		observation := check(queryCtx)
 		cancel()
 		h.mu.Lock()
@@ -93,6 +93,14 @@ func isUnrecoverable(err error) bool {
 	return false
 }
 
+const (
+	// backoffCapSeconds is the longest restart delay (5 minutes).
+	backoffCapSeconds = 300
+
+	// backoffMaxRetries is where the retry counter stops growing; see next.
+	backoffMaxRetries = 10
+)
+
 // exponentialBackoff tracks restart delay with capped exponential backoff.
 type exponentialBackoff struct {
 	mu      sync.Mutex
@@ -127,13 +135,13 @@ func (b *exponentialBackoff) next() time.Duration {
 	// math.MinInt64, which is not > 300 so the cap below was skipped, and
 	// time.Duration(MinInt64)*time.Second wrapped again to 0 -- sending the
 	// supervisor into a busy restart loop from the 64th retry on (F-172).
-	if b.retries < 10 {
+	if b.retries < backoffMaxRetries {
 		b.retries++
 	}
 
 	base := 1 << uint(b.retries-1)
-	if base > 300 {
-		base = 300
+	if base > backoffCapSeconds {
+		base = backoffCapSeconds
 	}
 	return time.Duration(base) * time.Second
 }

@@ -33,5 +33,5 @@ func playitHealthObservation(state playitState, ports []backingPort) relayObserv
 	// daemon retains Running on refresh errors. Keep connection unknown even
 	// when addresses exist; polling cached state cannot renew a health lease.
 	assigned := state.Phase == "running" && len(ports) > 0 && len(playitEndpoints(state.Tunnels, ports)) == len(ports)
-	return relayObservation{Connection: "unknown", Assigned: assigned}
+	return relayObservation{Connection: connUnknown, Assigned: assigned}
 }

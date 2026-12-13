@@ -50,6 +50,17 @@ const (
 	// (see the doc comment on buildCommand).
 	frpConfigPath  = "/tmp/gameplane-tunnel-frpc.toml"
 	playitAuthPath = "/tmp/gameplane-tunnel-playit-auth"
+
+	// relayWaitDelay is how long a relay child gets to exit after SIGTERM
+	// before exec falls back to a hard kill.
+	relayWaitDelay = 10 * time.Second
+)
+
+// TUNNEL_TYPE values, one per supported provider.
+const (
+	providerFrp       = "frp"
+	providerTailscale = "tailscale"
+	providerPlayit    = "playit"
 )
 
 // credentialsDir is the directory holding the mounted Secret's credential
@@ -63,9 +74,9 @@ var credentialsDir = tunnelAuthMountDir
 // allowedCredentialKeys is the closed set of credential file names the
 // supervisor will read, keyed by TUNNEL_TYPE.
 var allowedCredentialKeys = map[string]string{
-	"frp":       "token",
-	"tailscale": "authKey",
-	"playit":    "secretKey",
+	providerFrp:       "token",
+	providerTailscale: "authKey",
+	providerPlayit:    "secretKey",
 }
 
 func main() {
@@ -101,7 +112,7 @@ func run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("read credentials: %w", err)
 	}
 
-	if cfg.TunnelType == "tailscale" {
+	if cfg.TunnelType == providerTailscale {
 		return runTailscale(ctx, cfg, creds)
 	}
 
@@ -115,7 +126,7 @@ func run(ctx context.Context, cfg Config) error {
 	// playit assigns the public address server-side; poll playitd for it
 	// and report it into status.tunnelEndpoints for the lifetime of run.
 	// frp and tailscale addresses are computed by the operator from spec.
-	if cfg.TunnelType == "playit" {
+	if cfg.TunnelType == providerPlayit {
 		reporterCtx, stopReporter := context.WithCancel(ctx)
 		waitReporter := startPlayitReporter(reporterCtx, cfg)
 		defer func() {
@@ -124,11 +135,11 @@ func run(ctx context.Context, cfg Config) error {
 		}()
 	}
 
-	h := &relayHealth{connectionUnsupported: cfg.TunnelType == "playit"}
+	h := &relayHealth{connectionUnsupported: cfg.TunnelType == providerPlayit}
 	if ctx.Err() != nil {
 		return nil
 	}
-	if cfg.TunnelType == "frp" || cfg.TunnelType == "playit" {
+	if cfg.TunnelType == providerFrp || cfg.TunnelType == providerPlayit {
 		closeHealth, err := startRelayHealth(ctx, h)
 		if err != nil {
 			return err
@@ -172,9 +183,9 @@ func readCredentials(cfg Config) (string, error) {
 // The caller is responsible for cleaning it up.
 func renderConfig(cfg Config, credential string) (string, error) {
 	switch cfg.TunnelType {
-	case "frp":
+	case providerFrp:
 		return renderFrpConfig(cfg, credential)
-	case "playit":
+	case providerPlayit:
 		return renderPlayitConfig(credential)
 	default:
 		return "", fmt.Errorf("unknown tunnel type: %q", cfg.TunnelType)
@@ -211,11 +222,11 @@ func renderConfig(cfg Config, credential string) (string, error) {
 // SIGTERM rather than SIGKILL).
 func buildCommand(ctx context.Context, cfg Config) *exec.Cmd {
 	switch cfg.TunnelType {
-	case "frp":
+	case providerFrp:
 		// Confirmed against fatedier/frp's cmd/frpc/sub/root.go: "-c"/"--config"
 		// is frpc's real config-file flag.
 		return exec.CommandContext(ctx, "/usr/local/bin/frpc", "-c", frpConfigPath)
-	case "playit":
+	case providerPlayit:
 		// Confirmed against playit-cloud/playit-agent's packages/playitd/src/bin/playitd.rs
 		// and its own Dockerfile/docker/entrypoint.sh, which exec exactly this
 		// (playitd --secret ... --platform-docker) as the foreground process in
@@ -257,7 +268,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd) error {
 		}
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = relayWaitDelay
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start relay: %w", err)

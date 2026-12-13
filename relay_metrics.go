@@ -17,7 +17,7 @@ func relayMetrics(h *relayHealth) http.Handler {
 		now := time.Now()
 		snapshot := h.snapshot(now)
 		checked := snapshot.checked
-		known := snapshot.Connection == "connected" || snapshot.Connection == "unavailable"
+		known := snapshot.Connection == connConnected || snapshot.Connection == connUnavailable
 		gauges := []struct {
 			name, help string
 			value      bool
@@ -33,7 +33,7 @@ func relayMetrics(h *relayHealth) http.Handler {
 			gauges = append(gauges, struct {
 				name, help string
 				value      bool
-			}{"gameplane_tunnel_connected", "Whether the relay is connected; absent when unknown.", snapshot.Connection == "connected"})
+			}{"gameplane_tunnel_connected", "Whether the relay is connected; absent when unknown.", snapshot.Connection == connConnected})
 		}
 		for _, g := range gauges {
 			n := 0

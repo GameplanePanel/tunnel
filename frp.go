@@ -12,7 +12,18 @@ import (
 )
 
 // frpHealthURL is the frpc admin API status endpoint the health check polls.
-const frpHealthURL = "http://127.0.0.1:7400/api/status"
+const frpHealthURL = "http://" + frpAdminAddr + ":" + frpAdminPort + "/api/status"
+
+// The frpc admin (webServer) API listens on loopback only; the rendered
+// config and the health check derive from these so they cannot drift apart.
+const (
+	frpAdminAddr = "127.0.0.1"
+	frpAdminPort = "7400"
+	frpAdminUser = "gameplane"
+
+	// frpStatusBodyLimit caps how much of the admin API status response is read.
+	frpStatusBodyLimit = 1 << 20
+)
 
 // renderFrpConfig generates an frpc config file at the fixed frpConfigPath
 // (see the const block near the top of the file for why the path is fixed
@@ -28,14 +39,15 @@ serverAddr = "%s"
 serverPort = %d
 auth.method = "token"
 auth.token = "%s"
-webServer.addr = "127.0.0.1"
-webServer.port = 7400
-webServer.user = "gameplane"
+webServer.addr = "%s"
+webServer.port = %s
+webServer.user = "%s"
 webServer.password = "%s"
 transport.heartbeatInterval = 5
 transport.heartbeatTimeout = 15
 transport.tcpMuxKeepaliveInterval = 5
-`, escapeTomlString(cfg.GameServerUID), escapeTomlString(cfg.FrpServerAddr), cfg.FrpServerPort, escapeTomlString(token), escapeTomlString(token))
+`, escapeTomlString(cfg.GameServerUID), escapeTomlString(cfg.FrpServerAddr), cfg.FrpServerPort, escapeTomlString(token),
+		frpAdminAddr, frpAdminPort, frpAdminUser, escapeTomlString(token))
 
 	// Parse BACKING_SERVICE_PORT format:
 	// "name:localPort:remotePort:protocol,name:localPort:remotePort:protocol,...".
@@ -96,8 +108,8 @@ func parsePortNumber(s string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("parse port %q: %w", s, err)
 	}
-	if port < 1 || port > 65535 {
-		return 0, fmt.Errorf("port %d out of range 1-65535", port)
+	if port < minPort || port > maxPort {
+		return 0, fmt.Errorf("port %d out of range %d-%d", port, minPort, maxPort)
 	}
 	return port, nil
 }
@@ -144,12 +156,12 @@ func validFrpIdentity(uid string) bool {
 }
 
 func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, cfg Config, credential string) relayObservation {
-	unknown := relayObservation{Connection: "unknown"}
+	unknown := relayObservation{Connection: connUnknown}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return unknown
 	}
-	req.SetBasicAuth("gameplane", credential)
+	req.SetBasicAuth(frpAdminUser, credential)
 	response, err := client.Do(req)
 	if err != nil {
 		return unknown
@@ -164,12 +176,12 @@ func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, c
 		Status string `json:"status"`
 		Error  string `json:"err"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&status); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, frpStatusBodyLimit)).Decode(&status); err != nil {
 		return unknown
 	}
 	count := 0
 	allRegistered := true
-	connection := "unavailable"
+	connection := connUnavailable
 	for _, entry := range strings.Split(cfg.BackingServicePort, ",") {
 		parts := strings.Split(strings.TrimSpace(entry), ":")
 		if len(parts) != 4 {
@@ -182,7 +194,7 @@ func checkFrpHealth(ctx context.Context, client *http.Client, endpoint string, c
 				// These states belong to an authenticated control session.
 				// A rejected registration is distinct from a missing connection.
 				if proxy.Status == "running" || proxy.Status == "start error" || proxy.Status == "wait start" {
-					connection = "connected"
+					connection = connConnected
 				}
 				if proxy.Status == "running" && proxy.Error == "" {
 					found = true
