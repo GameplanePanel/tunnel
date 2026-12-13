@@ -29,8 +29,9 @@ This is its own Go module, outside Gameplane's `go.work`:
 
 ```sh
 go build ./...          # inside a Gameplane checkout: GOWORK=off go build ./...
-go test -race ./...
 ```
+
+Tests and lint run in CI only, not locally (CI runs `go test -race ./...`).
 
 CI (`.github/workflows/ci.yaml`) runs Gameplane's shared `go-component.yaml`
 workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck and the

@@ -241,7 +241,7 @@ func TestParsePortBounds(t *testing.T) {
 			t.Errorf("parsePort(%q) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
 		}
 		wide, err := parseValidPort(tc.in)
-		if (err == nil) != tc.ok || int32(wide) != tc.want {
+		if (err == nil) != tc.ok || wide != int(tc.want) {
 			t.Errorf("parseValidPort(%q) = %d, %v; want %d ok=%v", tc.in, wide, err, tc.want, tc.ok)
 		}
 	}

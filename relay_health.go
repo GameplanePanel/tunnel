@@ -21,6 +21,12 @@ const (
 	// relayHealthAddr is the health and metrics listen address every
 	// provider serves on (Pod TCP 8091).
 	relayHealthAddr = ":8091"
+
+	// Timeouts of the health and metrics HTTP server.
+	relayHealthReadHeaderTimeout = 2 * time.Second
+	relayHealthReadTimeout       = 5 * time.Second
+	relayHealthWriteTimeout      = 5 * time.Second
+	relayHealthIdleTimeout       = 10 * time.Second
 )
 
 // Connection states a relayObservation may carry; a closed set so the health
@@ -147,10 +153,10 @@ func relayHealthHandler(h *relayHealth) http.Handler {
 func newRelayHealthServer(h *relayHealth) *http.Server {
 	return &http.Server{
 		Handler:           relayHealthHandler(h),
-		ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
-		IdleTimeout:       10 * time.Second,
+		ReadHeaderTimeout: relayHealthReadHeaderTimeout,
+		ReadTimeout:       relayHealthReadTimeout,
+		WriteTimeout:      relayHealthWriteTimeout,
+		IdleTimeout:       relayHealthIdleTimeout,
 	}
 }
 

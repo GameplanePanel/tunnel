@@ -28,7 +28,7 @@ const (
 	tailnetStatusTimeout = 2 * time.Second
 )
 
-// tailnetNode is the slice of tsnet.Server the forwarder needs, so tests can
+// tailnetNode is the slice of tsnet.Server serveTailnetObserved needs, so tests can
 // substitute a fake tailnet.
 type tailnetNode interface {
 	Up(context.Context) (*ipnstate.Status, error)

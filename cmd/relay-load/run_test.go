@@ -24,7 +24,7 @@ func TestRunBadEchoAddress(t *testing.T) {
 	}
 }
 
-func TestRunEchoStopsOnCancel(t *testing.T) {
+func TestRunEchoWithCancelledContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

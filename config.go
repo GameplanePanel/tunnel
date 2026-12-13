@@ -14,7 +14,7 @@ type Config struct {
 	TunnelType          string // "frp", "tailscale", or "playit"
 
 	// Common
-	BackingServiceDNS string // the backing Service's DNS name, the forward target
+	BackingServiceDNS string // the backing Service's DNS name (frp localIP, Tailscale forward target; required for all providers)
 
 	// FRP-specific
 	FrpServerAddr      string
@@ -85,7 +85,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("invalid FRP_SERVER_PORT: %q", portStr)
 			}
-			cfg.FrpServerPort = int(port)
+			cfg.FrpServerPort = port
 		}
 
 		cfg.BackingServicePort = getenv("BACKING_SERVICE_PORT")

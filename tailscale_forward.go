@@ -50,11 +50,10 @@ func tailscaleForwardPlan(cfg Config) ([]forwardPort, error) {
 		if len(parts) != 3 || parts[0] == "" {
 			return nil, fmt.Errorf("tailscale port %q must be name:port:tcp or name:port:udp; update the operator and tunnel images together", entry)
 		}
-		parsed, err := parseValidPort(parts[1])
+		port, err := parseValidPort(parts[1])
 		if err != nil {
 			return nil, fmt.Errorf("invalid Tailscale port %q", entry)
 		}
-		port := int(parsed)
 		if parts[2] != "tcp" && parts[2] != "udp" {
 			return nil, fmt.Errorf("unsupported Tailscale protocol %q; only TCP and UDP can be forwarded", parts[2])
 		}

@@ -63,6 +63,7 @@ func parsePort(s string) (int32, bool) {
 	if err != nil {
 		return 0, false
 	}
+	// parseValidPort guarantees 1..65535, so the narrowing cannot overflow.
 	return int32(port), true
 }
 

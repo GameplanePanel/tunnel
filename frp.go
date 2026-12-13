@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// frpHealthURL is the frpc admin API status endpoint the health check polls.
-const frpHealthURL = "http://" + frpAdminAddr + ":" + frpAdminPort + "/api/status"
-
 // The frpc admin (webServer) API listens on loopback only; the rendered
 // config and the health check derive from these so they cannot drift apart.
 const (
@@ -24,6 +21,9 @@ const (
 	// frpStatusBodyLimit caps how much of the admin API status response is read.
 	frpStatusBodyLimit = 1 << 20
 )
+
+// frpHealthURL is the frpc admin API status endpoint the health check polls.
+const frpHealthURL = "http://" + frpAdminAddr + ":" + frpAdminPort + "/api/status"
 
 // renderFrpConfig generates an frpc config file at the fixed frpConfigPath
 // (see the const block in main.go for why the path is fixed
@@ -129,13 +129,13 @@ func splitFrpMapping(entry string) (frpMapping, bool) {
 func parsePortNumber(s string) (int, error) {
 	port, err := parseValidPort(strings.TrimSpace(s))
 	if err != nil {
-		var syntaxErr *strconv.NumError
-		if errors.As(err, &syntaxErr) {
+		var numErr *strconv.NumError
+		if errors.As(err, &numErr) {
 			return 0, fmt.Errorf("parse port %q: %w", s, err)
 		}
 		return 0, err
 	}
-	return int(port), nil
+	return port, nil
 }
 
 // escapeTomlString escapes special characters in a TOML string value.

@@ -16,7 +16,7 @@ const (
 // first. A non-numeric (or int-overflowing) value returns the underlying
 // *strconv.NumError unchanged; a number outside minPort..maxPort returns a
 // plain range error.
-func parseValidPort(s string) (uint16, error) {
+func parseValidPort(s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil {
 		return 0, err
@@ -24,5 +24,5 @@ func parseValidPort(s string) (uint16, error) {
 	if n < minPort || n > maxPort {
 		return 0, fmt.Errorf("port %d out of range %d-%d", n, minPort, maxPort)
 	}
-	return uint16(n), nil
+	return n, nil
 }
