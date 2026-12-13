@@ -34,8 +34,8 @@ go build ./...          # inside a Gameplane checkout: GOWORK=off go build ./...
 Tests and lint run in CI only, not locally (CI runs `go test -race ./...`).
 
 CI (`.github/workflows/ci.yaml`) runs Gameplane's shared `go-component.yaml`
-workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck and the
-three image builds. The images are built and published from the Gameplane
+workflow: lint, race tests with the `.testcoverage.yml` gate, govulncheck (plus a
+binary scan of the nested `frpc/` build) and the three image builds. The images are built and published from the Gameplane
 repository root (`make image-tunnel-frp`, `image-tunnel-tailscale`,
 `image-tunnel-playit`), because the Dockerfiles copy `tunnel/...` from that
 build context. Contributor rules: [`AGENTS.md`](AGENTS.md).

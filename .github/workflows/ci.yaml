@@ -1,6 +1,8 @@
 # CI: the shared Gameplane workflow for split components (lint with Gameplane's
 # .golangci.yml and .hadolint.yaml, race tests on amd64 and arm64 with the
-# .testcoverage.yml gate, govulncheck, image build). Pinned by SHA.
+# .testcoverage.yml gate, govulncheck, image build). Pinned by SHA. The nested
+# frpc/ module is outside the shared govulncheck ./... run, so amd64-extra also
+# builds frpc as Dockerfile.frp does and scans the binary.
 name: ci
 
 on:
@@ -28,3 +30,8 @@ jobs:
         go test -count=1 -v -run '^TestRelayLoadForwardingProfile$' -cpuprofile="$RUNNER_TEMP/relay.cpu" -memprofile="$RUNNER_TEMP/relay.mem" -o "$RUNNER_TEMP/relay.test" .
         go tool pprof -top -cum -nodecount=12 -focus='forwarder' "$RUNNER_TEMP/relay.test" "$RUNNER_TEMP/relay.cpu"
         go tool pprof -top -alloc_space -nodecount=12 -focus='forwarder' "$RUNNER_TEMP/relay.test" "$RUNNER_TEMP/relay.mem"
+        # frpc/ is a nested module the shared govulncheck job does not scan: build it
+        # exactly as Dockerfile.frp does and scan the binary (GOVULNCHECK_VERSION is the
+        # shared workflow's env, visible to this step).
+        (cd frpc && CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath -ldflags="-s -w" -tags frpc,noweb -o "$RUNNER_TEMP/frpc" github.com/fatedier/frp/cmd/frpc)
+        go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" -mode=binary "$RUNNER_TEMP/frpc"
