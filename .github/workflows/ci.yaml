@@ -23,9 +23,8 @@ concurrency:
 
 jobs:
   ci:
-    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@a34d557fca867328146a9bfe62699e1165d9eb46 # TEMP: Gameplane ci/e2e-on-component-prs
+    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@6d94bff6b879fc61b9fed28256e2ed4196c9b02a # master
     with:
-      gameplane-ref: ci/e2e-on-component-prs # TEMP: drop once the Gameplane PR merges
       dockerfiles: Dockerfile.frp Dockerfile.tailscale Dockerfile.playit
       # Profile local UDP forwarding against direct echo (moved from Gameplane's go job).
       amd64-extra: |
