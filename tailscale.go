@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
@@ -108,7 +107,6 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 	if err != nil {
 		return err
 	}
-	var ready atomic.Bool
 	healthHistory := &relayHealth{forwarding: &forwardTelemetry{limits: cfg.ForwardLimits}}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", relayHealthAddr)
 	if err != nil {
@@ -124,8 +122,7 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 		if err != nil {
 			return err
 		}
-		err = serveTailnetWithHealth(ctx, embeddedTailnet{server}, tags, ports, &ready, tailnetStatusPoll, healthHistory, backoff)
-		ready.Store(false)
+		err = serveTailnetWithHealth(ctx, embeddedTailnet{server}, tags, ports, tailnetStatusPoll, healthHistory, backoff)
 		_ = server.Close()
 		if ctx.Err() != nil {
 			return nil
@@ -162,10 +159,10 @@ func waitTailnetRetry(ctx context.Context, healthDone <-chan error, delay time.D
 
 // serveTailnetWithHealth preserves a known outage while a replacement joins
 // and after an attempt exits, until serving forwards provide fresh evidence.
-func serveTailnetWithHealth(ctx context.Context, node tailnetNode, tags []string, ports []forwardPort, ready *atomic.Bool, poll time.Duration, history *relayHealth, backoff *exponentialBackoff) error {
+func serveTailnetWithHealth(ctx context.Context, node tailnetNode, tags []string, ports []forwardPort, poll time.Duration, history *relayHealth, backoff *exponentialBackoff) error {
 	history.markUnavailable()
 	defer history.markUnavailable()
-	return serveTailnetObserved(ctx, node, tags, ports, ready, poll, history.forwarding, tailnetRetryObserver(history, backoff, time.Now))
+	return serveTailnetObserved(ctx, node, tags, ports, poll, history.forwarding, tailnetRetryObserver(history, backoff, time.Now))
 }
 
 // tailnetRetryObserver returns the callback that feeds each tailnet health
@@ -202,12 +199,10 @@ func tailnetReady(status *ipnstate.Status, tags []string) bool {
 
 // serveTailnetObserved joins the tailnet, opens a listener per forwarded port
 // and serves until ctx ends or a listener fails. It re-checks the node every
-// poll and reports health through ready and observe (nil observe is allowed).
+// poll and reports health through observe (nil is allowed).
 // It returns an error when the node's addresses change, so the caller can
 // recreate the listeners.
-func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, ports []forwardPort, ready *atomic.Bool, poll time.Duration, telemetry *forwardTelemetry, observe func(bool)) error {
-	ready.Store(false)
-	defer ready.Store(false)
+func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, ports []forwardPort, poll time.Duration, telemetry *forwardTelemetry, observe func(bool)) error {
 	if observe != nil {
 		defer observe(false)
 	}
@@ -245,7 +240,6 @@ func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, 
 			}
 		}
 	}
-	ready.Store(true)
 	if observe != nil {
 		observe(true)
 	}
@@ -262,7 +256,6 @@ func serveTailnetObserved(ctx context.Context, node tailnetNode, tags []string, 
 			status, err := node.Status(statusCtx)
 			cancel()
 			healthy := err == nil && tailnetReady(status, tags)
-			ready.Store(healthy)
 			if observe != nil {
 				observe(healthy)
 			}
