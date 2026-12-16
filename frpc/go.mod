@@ -4,7 +4,7 @@
 // by `go build ./...` in the tunnel module. Dockerfile.frp (at the root of this
 // repository, built from the Gameplane root where this repository is the
 // tunnel/ submodule) builds it into the frp image.
-module github.com/GameplanePanel/Gameplane/tunnel/frpc
+module github.com/GameplanePanel/gameplane/tunnel/frpc
 
 go 1.27.0
 

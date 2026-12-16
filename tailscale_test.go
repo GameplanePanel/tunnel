@@ -112,6 +112,17 @@ func awaitTailnetReady(t *testing.T, ready *atomic.Bool, want bool) {
 	}
 }
 
+func awaitHistoryReady(t *testing.T, history *relayHealth) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !history.snapshot(time.Now()).Ready && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := history.snapshot(time.Now()); !got.Ready {
+		t.Fatalf("history not ready: %+v", got)
+	}
+}
+
 func TestTailnetReadinessTracksAuthenticationListenersAndDisconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -120,7 +131,7 @@ func TestTailnetReadinessTracksAuthenticationListenersAndDisconnect(t *testing.T
 	ports := []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}, {network: "udp", port: "19132", target: "127.0.0.1:2"}}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveTailnetObserved(ctx, node, []string{"tag:game"}, ports, &ready, time.Millisecond, nil, nil)
+		done <- serveTailnetObserved(ctx, node, []string{"tag:game"}, ports, time.Millisecond, nil, ready.Store)
 	}()
 	awaitTailnetReady(t, &ready, true)
 	if len(node.listened) != 3 || node.listened[0] != "tcp:25565" || node.listened[1] != "udp100.64.0.1:19132" || node.listened[2] != "udp[fd7a:115c:a1e0::1]:19132" {
@@ -169,7 +180,7 @@ func TestTailnetFailuresNeverBecomeReady(t *testing.T) {
 				node.listenErr = true
 			}
 			var ready atomic.Bool
-			err := serveTailnetObserved(context.Background(), node, tags, []forwardPort{{network: "tcp", port: "1", target: "127.0.0.1:1"}, {network: "udp", port: "2", target: "127.0.0.1:2"}}, &ready, time.Millisecond, nil, nil)
+			err := serveTailnetObserved(context.Background(), node, tags, []forwardPort{{network: "tcp", port: "1", target: "127.0.0.1:1"}, {network: "udp", port: "2", target: "127.0.0.1:2"}}, time.Millisecond, nil, ready.Store)
 			if err == nil || ready.Load() {
 				t.Fatalf("failure became ready: %v", err)
 			}
@@ -209,7 +220,7 @@ func TestTailnetListenerFailureClearsReady(t *testing.T) {
 	var ready atomic.Bool
 	done := make(chan error, 1)
 	go func() {
-		done <- serveTailnetObserved(ctx, node, nil, []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}}, &ready, time.Millisecond, nil, nil)
+		done <- serveTailnetObserved(ctx, node, nil, []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}}, time.Millisecond, nil, ready.Store)
 	}()
 	awaitTailnetReady(t, &ready, true)
 	_ = node.listeners[0].Close()
@@ -249,12 +260,11 @@ func TestTailnetFailedAttemptRemainsKnownDuringRetry(t *testing.T) {
 	handler := relayHealthHandler(history)
 	ports := []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}}
 	node := &fakeTailnetNode{status: onlineTailnet()}
-	var ready atomic.Bool
 	done := make(chan error, 1)
 	go func() {
-		done <- serveTailnetWithHealth(ctx, node, nil, ports, &ready, time.Millisecond, history, nil)
+		done <- serveTailnetWithHealth(ctx, node, nil, ports, time.Millisecond, history, nil)
 	}()
-	awaitTailnetReady(t, &ready, true)
+	awaitHistoryReady(t, history)
 	if err := node.listeners[0].Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +305,7 @@ func TestTailnetFailedAttemptRemainsKnownDuringRetry(t *testing.T) {
 	// actually established, even if its Up call takes longer than the lease.
 	retry := &gatedTailnetNode{fakeTailnetNode: &fakeTailnetNode{status: onlineTailnet()}, started: make(chan struct{}), release: make(chan struct{})}
 	go func() {
-		done <- serveTailnetWithHealth(ctx, retry, nil, ports, &ready, time.Millisecond, history, nil)
+		done <- serveTailnetWithHealth(ctx, retry, nil, ports, time.Millisecond, history, nil)
 	}()
 	select {
 	case <-retry.started:
@@ -304,7 +314,7 @@ func TestTailnetFailedAttemptRemainsKnownDuringRetry(t *testing.T) {
 	}
 	assertUnavailable()
 	close(retry.release)
-	awaitTailnetReady(t, &ready, true)
+	awaitHistoryReady(t, history)
 	deadline := time.Now().Add(time.Second)
 	for !history.snapshot(time.Now()).Ready && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -363,7 +373,8 @@ func TestTailnetConfirmedObservationsResetRetryEscalation(t *testing.T) {
 	var ready atomic.Bool
 	confirmed := 0
 	start := time.Unix(100, 0)
-	err := serveTailnetObserved(ctx, node, nil, []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}}, &ready, time.Millisecond, nil, func(healthy bool) {
+	err := serveTailnetObserved(ctx, node, nil, []forwardPort{{network: "tcp", port: "25565", target: "127.0.0.1:1"}}, time.Millisecond, nil, func(healthy bool) {
+		ready.Store(healthy)
 		if !healthy {
 			history.observe(start.Add(time.Duration(confirmed)*healthPollInterval), relayObservation{Connection: "unknown"}, backoff)
 			return
