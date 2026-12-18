@@ -1,4 +1,4 @@
-// Package relayload measures an open-loop UDP echo workload.
+// Package relayload measures an open-loop UDP or TCP echo workload.
 package relayload
 
 import (
@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"slices"
@@ -17,6 +18,10 @@ import (
 
 // Profile is offered independently to each endpoint.
 type Profile struct {
+	// Network is "udp" (the default when empty) or "tcp". Over TCP each
+	// client holds one connection and every message is Bytes long, so a
+	// reply missing at the end of the drain shows a stalled stream.
+	Network string `json:",omitempty"`
 	Clients int
 	Hz      int
 	Bytes   int
@@ -50,6 +55,9 @@ const (
 // validate rejects profiles outside the supported bounds, including those that
 // would record more than maxSampleCap samples in total.
 func (p Profile) validate() error {
+	if p.Network != "" && p.Network != "udp" && p.Network != "tcp" {
+		return errors.New("network must be udp or tcp")
+	}
 	if p.Clients < minClients || p.Clients > maxClients || p.Hz < minHz || p.Hz > maxHz || p.Bytes < minBytes || p.Bytes > maxBytes || p.Seconds < minSeconds || p.Seconds > maxSeconds || p.Clients*p.Hz*p.Seconds > maxSampleCap {
 		return errors.New("need 1-512 clients, 1-1000 Hz, 16-1400 bytes, 1-300 seconds, at most 2 million samples")
 	}
@@ -63,28 +71,47 @@ type clientResult struct {
 	rtt        []time.Duration
 }
 
-// Measure allocates a connected UDP socket per client, spaces sends across
-// each tick and receives concurrently. Missed ticks are counted and skipped
+// network returns the profile's transport, defaulting to UDP.
+func (p Profile) network() string {
+	if p.Network == "" {
+		return "udp"
+	}
+	return p.Network
+}
+
+// Measure allocates a connected UDP socket or TCP connection per client,
+// spaces sends across each tick and receives concurrently. Missed ticks are counted and skipped
 // so a saturated load generator cannot fake the requested rate with bursts.
 func Measure(ctx context.Context, endpoint string, p Profile) (Result, error) {
 	result := Result{Endpoint: endpoint, Profile: p}
 	if err := p.validate(); err != nil {
 		return result, err
 	}
-	target, err := net.ResolveUDPAddr("udp", endpoint)
+	network := p.network()
+	var target net.Addr
+	var err error
+	if network == "tcp" {
+		target, err = net.ResolveTCPAddr(network, endpoint)
+	} else {
+		target, err = net.ResolveUDPAddr(network, endpoint)
+	}
 	if err != nil {
 		return result, fmt.Errorf("resolve target: %w", err)
 	}
-	conns := make([]*net.UDPConn, 0, p.Clients)
+	conns := make([]net.Conn, 0, p.Clients)
 	defer func() {
 		for _, c := range conns {
 			_ = c.Close()
 		}
 	}()
+	dialer := net.Dialer{Timeout: 10 * time.Second}
 	for range p.Clients {
-		conn, err := net.DialUDP("udp", nil, target)
+		conn, err := dialer.Dial(network, target.String())
 		if err != nil {
 			return result, fmt.Errorf("open client: %w", err)
+		}
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetNoDelay(true)
 		}
 		conns = append(conns, conn)
 	}
@@ -139,9 +166,10 @@ func percentiles(samples []float64) (*float64, *float64) {
 	return &samples[(95*len(samples)+99)/100-1], &samples[(99*len(samples)+99)/100-1]
 }
 
-// drive sends one client's paced packets on c from start until the profile is
+// drive sends one client's paced packets on c (a connected UDP socket or a
+// TCP stream of fixed-size messages) from start until the profile is
 // exhausted or ctx ends, while a reader goroutine records matching replies.
-func drive(ctx context.Context, c *net.UDPConn, p Profile, start time.Time, id [8]byte, client int) clientResult {
+func drive(ctx context.Context, c net.Conn, p Profile, start time.Time, id [8]byte, client int) clientResult {
 	n := p.Hz * p.Seconds
 	result := clientResult{rtt: make([]time.Duration, n)}
 	period := time.Second / time.Duration(p.Hz)
@@ -151,11 +179,22 @@ func drive(ctx context.Context, c *net.UDPConn, p Profile, start time.Time, id [
 	defer stop()
 	sentAt := make([]atomic.Int64, n)
 	done := make(chan struct{})
+	_, stream := c.(*net.TCPConn)
 	go func() {
 		defer close(done)
 		buf := make([]byte, p.Bytes+1)
 		for {
-			size, err := c.Read(buf)
+			var size int
+			var err error
+			if stream {
+				// Deadline, close and a broken stream all end the reader:
+				// a stream cannot resynchronise after a partial message.
+				if size, err = io.ReadFull(c, buf[:p.Bytes]); err != nil {
+					return
+				}
+			} else {
+				size, err = c.Read(buf)
+			}
 			if err != nil {
 				var timeout net.Error
 				if (errors.As(err, &timeout) && timeout.Timeout()) || ctx.Err() != nil || errors.Is(err, net.ErrClosed) {

@@ -1,4 +1,4 @@
-// Command relay-load measures the same open-loop UDP profile on each target.
+// Command relay-load measures the same open-loop UDP or TCP profile on each target.
 package main
 
 import (
@@ -22,11 +22,24 @@ func main() {
 	flag.IntVar(&profile.Hz, "hz", 128, "packets per second per socket")
 	flag.IntVar(&profile.Bytes, "bytes", 256, "bytes per packet")
 	flag.IntVar(&profile.Seconds, "seconds", 10, "offered load duration per target")
+	flag.StringVar(&profile.Network, "network", "udp", "transport to measure: udp or tcp")
 	echo := flag.String("echo", "", "listen for UDP echo on this host:port instead of measuring")
+	echoTCP := flag.String("echo-tcp", "", "also listen for TCP echo of fixed-size messages on this host:port")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := run(ctx, *echo, profile, flag.Args(), os.Stdout)
+	var err error
+	if *echoTCP != "" {
+		err = runTCPEcho(ctx, *echoTCP, profile.Bytes, func(ctx context.Context) error {
+			if *echo == "" {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return run(ctx, *echo, profile, nil, os.Stdout)
+		})
+	} else {
+		err = run(ctx, *echo, profile, flag.Args(), os.Stdout)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
