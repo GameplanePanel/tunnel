@@ -68,7 +68,7 @@ tunnel/
 ├── internal/relayload/     # Load measurement: profile validation, open-loop sender, RTT/jitter percentiles
 │   ├── load.go
 │   └── load_test.go
-├── bench/                  # frp_udp.py: loopback UDP comparison; frp_netns.py: UDP+TCP across network namespaces; results/ holds recorded series
+├── bench/                  # frp_udp.py: loopback UDP comparison; frp_netns.py: UDP+TCP across network namespaces; tailscale_headscale.py: Tailscale relay on a private Headscale (direct and DERP); results/ holds recorded series
 ├── frpc/                   # Separate module (go.mod, go.sum) that pins frp and newer x/net and x/crypto; Dockerfile.frp builds frpc from it; CI scans the built frpc binary with govulncheck because the shared `govulncheck ./...` run does not cover this nested module
 ├── system-deps.toml        # System packages the dev container profiles install for this repository
 ├── README.md, specs.md     # Overview and this contract
