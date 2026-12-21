@@ -49,10 +49,11 @@ func TestRunContextCancellation(t *testing.T) {
 // relay binaries are installed outside the shipped container image), so
 // runCommand's cmd.Start() deterministically fails with "no such file or
 // directory" -- a real, safe, side-effect-free exec attempt, not a mock.
-// That's treated as a transient failure (it doesn't match isUnrecoverable's
-// permission-denied/exit-126/127 patterns), so run() computes a backoff
-// delay (1s) and sleeps; the short context timeout here fires well before
-// that delay elapses, exercising the backoff select's ctx.Done() case.
+// That's treated as a transient failure (isUnrecoverable matches only child
+// exit codes 126/127 and fs.ErrPermission, and this is neither), so run()
+// computes a backoff delay (1s) and sleeps; the short context timeout here
+// fires well before that delay elapses, exercising waitRelayRetry's
+// ctx.Done() case.
 func TestRunTransientFailureBacksOffThenCancels(t *testing.T) {
 	tmpdir := t.TempDir()
 	withCredentialsDir(t, tmpdir)
