@@ -52,7 +52,13 @@ tunnel/
 ├── forward_metrics.go      # Tailscale forwarding counters and the UDP latency histogram
 ├── tailscale.go            # Embedded tsnet node lifecycle, tag parsing, health and identity checks
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
-├── main_test.go            # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; run lifecycle
+├── config_test.go          # loadConfig: env parsing, per-provider validation and Tailscale forward limits
+├── render_test.go          # Config rendering per provider, renderConfig dispatch and TOML escaping
+├── tailscale_tags_test.go  # Tailscale tag parsing and deduplication
+├── credentials_test.go     # Credential reading; private file writes replacing a symlink
+├── command_test.go         # Relay command building and execution
+├── backoff_test.go         # Exponential backoff and isUnrecoverable error classification
+├── run_test.go             # run lifecycle: cancellation, transient failure backoff, setup failures
 ├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
 ├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
@@ -61,19 +67,25 @@ tunnel/
 ├── tailscale_retry_test.go # Retry escalation and health confirmation across attempts
 ├── tailscale_forward_test.go # Real TCP/UDP sockets, isolation, limits, metrics and shutdown
 ├── helpers_test.go         # Table tests for small pure helpers (peer address, tailnet readiness, port parsing, latency buckets, metrics text, retry waits)
+├── supervise_test.go       # Unrecoverable-error classification: start permission errors, wrapped exit codes, missing binary, message text ignored
 ├── cmd/relay-load/         # Benchmark driver: open-loop UDP or TCP load against targets, or a UDP/TCP echo server
 │   ├── main.go
+│   ├── tcp_echo.go         # TCP echo server for fixed-size messages, run alongside another task
 │   ├── main_test.go        # End-to-end measurement against the echo server
-│   └── run_test.go         # run() error paths and serveEcho behaviour
+│   ├── run_test.go         # run() error paths and serveEcho behaviour
+│   └── tcp_echo_test.go    # TCP echo measurement, cancellation and argument errors
 ├── internal/relayload/     # Load measurement: profile validation, open-loop sender, RTT/jitter percentiles
 │   ├── load.go
-│   └── load_test.go
+│   ├── load_test.go
+│   ├── cancel_test.go      # Cancellation during a measurement
+│   └── tcp_test.go         # Network validation and TCP measurement: echo, unresolvable and refused targets
 ├── bench/                  # frp_udp.py: loopback UDP comparison; frp_netns.py: UDP+TCP across network namespaces; tailscale_headscale.py: Tailscale relay on a private Headscale (direct and DERP); results/ holds recorded series
 ├── frpc/                   # Separate module (go.mod, go.sum) that pins frp and newer x/net and x/crypto; Dockerfile.frp builds frpc from it; CI scans the built frpc binary with govulncheck because the shared `govulncheck ./...` run does not cover this nested module
 ├── system-deps.toml        # System packages the dev container profiles install for this repository
 ├── README.md, specs.md     # Overview and this contract
 ├── AGENTS.md, CLAUDE.md    # Contributor and AI assistant rules
-├── .github/                # CI caller of Gameplane's shared workflow, Dependabot
+├── .github/                # CI and code-health callers of Gameplane's shared workflows, Dependabot
+├── .gitignore              # Ignored local files
 ├── Dockerfile.frp          # Image build for frp provider (sets Version via -ldflags)
 ├── Dockerfile.playit       # Image build for playit provider (one image per provider)
 ├── Dockerfile.tailscale    # Image build for tailscale provider
@@ -97,6 +109,8 @@ tunnel/
 | `BACKING_SERVICE_PORT` | string | if frp | Port mappings for frp, format `name:localPort:remotePort:protocol,...` (e.g., `game:34197:30000:udp`); localPort and protocol come from the GameTemplate port, remotePort from `spec.networking.tunnel.frp.remotePorts` (F-052) |
 | `TAILSCALE_HOSTNAME` | string | if tailscale | MagicDNS hostname in the tailnet; fatal if unset for tailscale provider |
 | `TAILSCALE_TAGS` | string | no | Comma-separated requested tags. Whitespace/empty entries are removed, bare names receive `tag:`, duplicates are removed. Invalid tags fail startup. Requested tags must be granted by tailnet `tagOwners`; refusal does not fall back to an untagged identity. |
+| `TAILSCALE_MAX_SESSIONS` | int | no (default 128) | Tailscale forwarding session budget shared by all ports and protocols; 1–256. `sessions × (1 + TAILSCALE_UDP_QUEUE)` must not exceed 640, or startup fails. |
+| `TAILSCALE_UDP_QUEUE` | int | no (default 4) | Queued UDP datagrams per Tailscale UDP session; 1–16. Subject to the same 640 limit as `TAILSCALE_MAX_SESSIONS`. |
 | `BACKING_SERVICE_PORTS` | string | if tailscale or playit | Tailscale: `name:port:protocol,...`, only `tcp` and `udp`, at most 32 unique protocol/port pairs. Playit retains `name:port,...`. Upgrade operator and tunnel images together; ambiguous legacy Tailscale mappings fail closed. |
 | `PLAYIT_TUNNEL_NAME` | string | if playit | Required for the playit provider (fatal if unset); validated only, never passed to playitd |
 
@@ -291,7 +305,7 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.
 - **Relay health and metrics** (`relay_health_test.go`, `frp_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery`, `TestFrpHealthIgnoresEmptyPortEntries` (empty entries are skipped like the renderer, malformed ones stay unknown) and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
 - **Helpers** (`helpers_test.go`): table tests for `peerAddr`, `tailnetReady`, `checkTailnetHostname`, `tailnetHealthObservation`, the latency histogram buckets, the exact `writeMetrics` text, port parsing (`parseValidPort`, `parsePort`, `parsePortNumber`, `destinationPort`), `validFrpIdentity`, `splitFrpMapping` and the retry waits.
-- **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths; the TCP mode (`tcp_test.go`, `tcp_echo_test.go`): network validation, a loopback TCP echo, unresolvable and refused targets, and the TCP echo server's shutdown and errors. Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
+- **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths; the TCP mode (`tcp_test.go`, `tcp_echo_test.go`): network validation, a loopback TCP echo, unresolvable and refused targets, and the TCP echo server's shutdown and errors; cancellation during a measurement (`cancel_test.go`). Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
 - **Tailnet retry health:** production and retry regressions share `tailnetRetryObserver`. Tests verify failed authentication, denied tags and listener failures never record a ready observation or reset escalation, and only continuous fresh health resets the delay.
 - **Tailscale retry recovery:** `TestTailnetRetryHealthRequiresContinuousConfirmation`, `TestTailnetRetryObserverConfirmedSessionClosesListeners`, and `TestTailnetFailedAttemptsCannotResetRetryEscalation` cover sustained health, short sessions, offline interruptions, stale observations, failed registration/listener setup, and cancellation with listener teardown. Observation times are explicit, so the one-minute reset contract does not require a wall-clock minute in CI.
 - **Error classification:** `TestIsUnrecoverable` uses real `*exec.ExitError` values (from `sh -c "exit N"`) and `fs.ErrPermission` to verify that exit codes 126/127 and permission errors are unrecoverable, and that exit 1, plain errors whose text only says "permission denied" and other errors trigger retry. `supervise_test.go` adds a real start-permission failure (non-executable file; skipped as root), a twice-wrapped exit 126, a missing binary (retried) and a plain error whose text says "exit status 126" (retried).

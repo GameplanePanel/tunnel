@@ -106,7 +106,7 @@ func Measure(ctx context.Context, endpoint string, p Profile) (Result, error) {
 	}()
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	for range p.Clients {
-		conn, err := dialer.Dial(network, target.String())
+		conn, err := dialer.DialContext(ctx, network, target.String())
 		if err != nil {
 			return result, fmt.Errorf("open client: %w", err)
 		}

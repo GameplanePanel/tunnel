@@ -7,8 +7,9 @@
 // on the operator side, which is authoritative):
 //
 //   - Env: GAMESERVER_NAME, GAMESERVER_NAMESPACE, TUNNEL_TYPE (frp|tailscale|playit).
-//   - frp: FRP_SERVER_ADDR, FRP_SERVER_PORT, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT.
-//   - tailscale: TAILSCALE_HOSTNAME, TAILSCALE_TAGS, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS.
+//   - frp: FRP_SERVER_ADDR, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT, GAMESERVER_UID; optional FRP_SERVER_PORT.
+//   - tailscale: TAILSCALE_HOSTNAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS;
+//     optional TAILSCALE_TAGS, TAILSCALE_MAX_SESSIONS, TAILSCALE_UDP_QUEUE.
 //   - playit: PLAYIT_TUNNEL_NAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS. Validated for the
 //     operator contract but NOT passed to playitd: playitd has no local config file for port
 //     forwards -- those are managed against the account tied to the secret key via the playit.gg
@@ -142,13 +143,12 @@ func run(ctx context.Context, cfg Config) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if cfg.TunnelType == providerFrp || cfg.TunnelType == providerPlayit {
-		closeHealth, err := startRelayHealth(ctx, h)
-		if err != nil {
-			return err
-		}
-		defer closeHealth()
+	// Only frp and playit reach this point.
+	closeHealth, err := startRelayHealth(ctx, h)
+	if err != nil {
+		return err
 	}
+	defer closeHealth()
 	return superviseRelay(ctx, h, relayHealthCheck(cfg, creds), func(attemptCtx context.Context) error {
 		log.Printf("starting %s relay process", cfg.TunnelType)
 		return runCommand(attemptCtx, buildCommand(attemptCtx, cfg))
