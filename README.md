@@ -4,7 +4,7 @@
 
 The **tunnel** supervisor gives a Gameplane GameServer a public address through a relay
 provider when the cluster has no reachable public IP. The operator runs it as a
-single-replica Deployment per GameServer with `spec.tunnel` set. It holds the relay
+single-replica Deployment per GameServer with `spec.networking.tunnel` set. It holds the relay
 address while the game sleeps, so a connection attempt can still wake the server.
 
 | Provider | Image | How it relays |

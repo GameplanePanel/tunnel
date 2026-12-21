@@ -18,7 +18,7 @@ import (
 
 func main() {
 	var profile relayload.Profile
-	flag.IntVar(&profile.Clients, "clients", 32, "UDP sockets per target")
+	flag.IntVar(&profile.Clients, "clients", 32, "sockets (UDP) or connections (TCP) per target")
 	flag.IntVar(&profile.Hz, "hz", 128, "packets per second per socket")
 	flag.IntVar(&profile.Bytes, "bytes", 256, "bytes per packet")
 	flag.IntVar(&profile.Seconds, "seconds", 10, "offered load duration per target")

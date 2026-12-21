@@ -7,8 +7,9 @@
 // on the operator side, which is authoritative):
 //
 //   - Env: GAMESERVER_NAME, GAMESERVER_NAMESPACE, TUNNEL_TYPE (frp|tailscale|playit).
-//   - frp: FRP_SERVER_ADDR, FRP_SERVER_PORT, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT.
-//   - tailscale: TAILSCALE_HOSTNAME, TAILSCALE_TAGS, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS.
+//   - frp: FRP_SERVER_ADDR, FRP_SERVER_PORT, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT, GAMESERVER_UID.
+//   - tailscale: TAILSCALE_HOSTNAME, TAILSCALE_TAGS, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS;
+//     optional TAILSCALE_MAX_SESSIONS, TAILSCALE_UDP_QUEUE.
 //   - playit: PLAYIT_TUNNEL_NAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS. Validated for the
 //     operator contract but NOT passed to playitd: playitd has no local config file for port
 //     forwards -- those are managed against the account tied to the secret key via the playit.gg

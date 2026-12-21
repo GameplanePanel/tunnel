@@ -61,19 +61,24 @@ tunnel/
 ├── tailscale_retry_test.go # Retry escalation and health confirmation across attempts
 ├── tailscale_forward_test.go # Real TCP/UDP sockets, isolation, limits, metrics and shutdown
 ├── helpers_test.go         # Table tests for small pure helpers (peer address, tailnet readiness, port parsing, latency buckets, metrics text, retry waits)
+├── supervise_test.go       # Unrecoverable-error classification: start permission errors, wrapped exit codes, missing binary, message text ignored
 ├── cmd/relay-load/         # Benchmark driver: open-loop UDP or TCP load against targets, or a UDP/TCP echo server
 │   ├── main.go
+│   ├── tcp_echo.go         # TCP echo server for fixed-size messages, run alongside another task
 │   ├── main_test.go        # End-to-end measurement against the echo server
-│   └── run_test.go         # run() error paths and serveEcho behaviour
+│   ├── run_test.go         # run() error paths and serveEcho behaviour
+│   └── tcp_echo_test.go    # TCP echo measurement, cancellation and argument errors
 ├── internal/relayload/     # Load measurement: profile validation, open-loop sender, RTT/jitter percentiles
 │   ├── load.go
-│   └── load_test.go
+│   ├── load_test.go
+│   └── tcp_test.go         # Network validation and TCP measurement: echo, unresolvable and refused targets
 ├── bench/                  # frp_udp.py: loopback UDP comparison; frp_netns.py: UDP+TCP across network namespaces; tailscale_headscale.py: Tailscale relay on a private Headscale (direct and DERP); results/ holds recorded series
 ├── frpc/                   # Separate module (go.mod, go.sum) that pins frp and newer x/net and x/crypto; Dockerfile.frp builds frpc from it; CI scans the built frpc binary with govulncheck because the shared `govulncheck ./...` run does not cover this nested module
 ├── system-deps.toml        # System packages the dev container profiles install for this repository
 ├── README.md, specs.md     # Overview and this contract
 ├── AGENTS.md, CLAUDE.md    # Contributor and AI assistant rules
-├── .github/                # CI caller of Gameplane's shared workflow, Dependabot
+├── .github/                # CI and code-health callers of Gameplane's shared workflows, Dependabot
+├── .gitignore              # Ignored local files
 ├── Dockerfile.frp          # Image build for frp provider (sets Version via -ldflags)
 ├── Dockerfile.playit       # Image build for playit provider (one image per provider)
 ├── Dockerfile.tailscale    # Image build for tailscale provider
@@ -97,6 +102,8 @@ tunnel/
 | `BACKING_SERVICE_PORT` | string | if frp | Port mappings for frp, format `name:localPort:remotePort:protocol,...` (e.g., `game:34197:30000:udp`); localPort and protocol come from the GameTemplate port, remotePort from `spec.networking.tunnel.frp.remotePorts` (F-052) |
 | `TAILSCALE_HOSTNAME` | string | if tailscale | MagicDNS hostname in the tailnet; fatal if unset for tailscale provider |
 | `TAILSCALE_TAGS` | string | no | Comma-separated requested tags. Whitespace/empty entries are removed, bare names receive `tag:`, duplicates are removed. Invalid tags fail startup. Requested tags must be granted by tailnet `tagOwners`; refusal does not fall back to an untagged identity. |
+| `TAILSCALE_MAX_SESSIONS` | int | no (default 128) | Tailscale forwarding session budget shared by all ports and protocols; 1–256. `sessions × (1 + TAILSCALE_UDP_QUEUE)` must not exceed 640, or startup fails. |
+| `TAILSCALE_UDP_QUEUE` | int | no (default 4) | Queued UDP datagrams per Tailscale UDP session; 1–16. Subject to the same 640 limit as `TAILSCALE_MAX_SESSIONS`. |
 | `BACKING_SERVICE_PORTS` | string | if tailscale or playit | Tailscale: `name:port:protocol,...`, only `tcp` and `udp`, at most 32 unique protocol/port pairs. Playit retains `name:port,...`. Upgrade operator and tunnel images together; ambiguous legacy Tailscale mappings fail closed. |
 | `PLAYIT_TUNNEL_NAME` | string | if playit | Required for the playit provider (fatal if unset); validated only, never passed to playitd |
 
