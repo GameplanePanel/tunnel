@@ -11,8 +11,10 @@ image holding /bin/frpc, /bin/frps and /bin/relay-load.
 import argparse
 import json
 import platform
+import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 FRPS = 'bindPort = 7000\nauth.token = "bench-only"\n'
@@ -63,7 +65,7 @@ def main():
                "/bin/relay-load", "-echo", "0.0.0.0:9000", "-echo-tcp", "0.0.0.0:9000", "-bytes", "256")
         docker("run", "-d", "--name", "frpc", "--network", "container:echo", "--cpus", "1",
                "-v", f"{work}/frpc.toml:/frpc.toml:ro", args.image, "/bin/frpc", "-c", "/frpc.toml")
-        subprocess.run(["sleep", "3"], check=True)
+        time.sleep(3)
         with open(args.output, "w") as out:
             for series in (1, 2):
                 for clients in args.clients:
@@ -89,6 +91,8 @@ def main():
                             out.flush()
     finally:
         subprocess.run(["docker", "rm", "-f", *names], capture_output=True)
+        subprocess.run(["docker", "network", "rm", "benchnet"], capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

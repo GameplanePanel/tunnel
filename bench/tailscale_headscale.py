@@ -22,6 +22,7 @@ Two experiments run:
 import argparse
 import json
 import platform
+import shutil
 import subprocess
 import tempfile
 import time
@@ -206,6 +207,8 @@ def main():
                                   relay_ip, args.image)
     finally:
         subprocess.run(["docker", "rm", "-f", *names], capture_output=True)
+        subprocess.run(["docker", "network", "rm", NETWORK], capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":
