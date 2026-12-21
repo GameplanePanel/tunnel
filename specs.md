@@ -52,7 +52,13 @@ tunnel/
 ├── forward_metrics.go      # Tailscale forwarding counters and the UDP latency histogram
 ├── tailscale.go            # Embedded tsnet node lifecycle, tag parsing, health and identity checks
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
-├── main_test.go            # Config parsing; credential reading; config rendering per provider; command building; backoff; error classification; run lifecycle
+├── config_test.go          # loadConfig: env parsing, per-provider validation and Tailscale forward limits
+├── render_test.go          # Config rendering per provider, renderConfig dispatch and TOML escaping
+├── tailscale_tags_test.go  # Tailscale tag parsing and deduplication
+├── credentials_test.go     # Credential reading; private file writes replacing a symlink
+├── command_test.go         # Relay command building and execution
+├── backoff_test.go         # Exponential backoff and isUnrecoverable error classification
+├── run_test.go             # run lifecycle: cancellation, transient failure backoff, setup failures
 ├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
 ├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
