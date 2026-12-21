@@ -143,13 +143,12 @@ func run(ctx context.Context, cfg Config) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if cfg.TunnelType == providerFrp || cfg.TunnelType == providerPlayit {
-		closeHealth, err := startRelayHealth(ctx, h)
-		if err != nil {
-			return err
-		}
-		defer closeHealth()
+	// Only frp and playit reach this point.
+	closeHealth, err := startRelayHealth(ctx, h)
+	if err != nil {
+		return err
 	}
+	defer closeHealth()
 	return superviseRelay(ctx, h, relayHealthCheck(cfg, creds), func(attemptCtx context.Context) error {
 		log.Printf("starting %s relay process", cfg.TunnelType)
 		return runCommand(attemptCtx, buildCommand(attemptCtx, cfg))
