@@ -7,7 +7,8 @@
 // on the operator side, which is authoritative):
 //
 //   - Env: GAMESERVER_NAME, GAMESERVER_NAMESPACE, TUNNEL_TYPE (frp|tailscale|playit).
-//   - frp: FRP_SERVER_ADDR, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT, GAMESERVER_UID; optional FRP_SERVER_PORT.
+//   - frp: FRP_SERVER_ADDR, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT, GAMESERVER_UID; optional FRP_SERVER_PORT,
+//     FRP_CA_CERTIFICATE.
 //   - tailscale: TAILSCALE_HOSTNAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS;
 //     optional TAILSCALE_TAGS, TAILSCALE_MAX_SESSIONS, TAILSCALE_UDP_QUEUE.
 //   - playit: PLAYIT_TUNNEL_NAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS. Validated for the
@@ -51,6 +52,7 @@ const (
 	// below to pass gosec's G204 subprocess-argument check structurally
 	// (see the doc comment on buildCommand).
 	frpConfigPath  = "/tmp/gameplane-tunnel-frpc.toml"
+	frpCAPath      = "/tmp/gameplane-tunnel-frp-ca.pem"
 	playitAuthPath = "/tmp/gameplane-tunnel-playit-auth"
 
 	// relayWaitDelay is how long a relay child gets to exit after SIGTERM
@@ -126,6 +128,12 @@ func run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("render config: %w", err)
 	}
 	defer func() { _ = os.Remove(configFile) }()
+	if cfg.FrpCACertificate != "" {
+		// frpc reports a refused certificate only as "session shutdown", so
+		// say up front that the check is on.
+		log.Printf("checking the frp server's certificate for %q; frpc logs \"session shutdown\" when it is refused", cfg.FrpServerAddr)
+		defer func() { _ = os.Remove(frpCAPath) }()
+	}
 
 	// playit assigns the public address server-side; poll playitd for it
 	// and report it into status.tunnelEndpoints for the lifetime of run.

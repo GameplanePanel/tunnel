@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@cc95364de8ef6452112edca063b94a0556617f2f # master
+    uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@290ec6e030b31f71a9f9449ac50b7bfed086cc3f # master
     with:
       dockerfiles: Dockerfile.frp Dockerfile.tailscale Dockerfile.playit
       # Profile local UDP forwarding against direct echo (moved from Gameplane's go job).

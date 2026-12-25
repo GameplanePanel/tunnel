@@ -60,6 +60,7 @@ tunnel/
 ├── backoff_test.go         # Exponential backoff and isUnrecoverable error classification
 ├── run_test.go             # run lifecycle: cancellation, transient failure backoff, setup failures
 ├── relay_health_test.go    # Health freshness and reset, HTTP endpoints, frp health query, supervised attempt lifecycle
+├── frp_ca_test.go          # frp server certificate: CA parsing, rendering and rejection
 ├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
 ├── playit_reporter_test.go # Fake playitd IPC server + httptest API server tests for the reporter
@@ -106,6 +107,7 @@ tunnel/
 | `BACKING_SERVICE_DNS` | string | yes | DNS name of the game pod Service, format `<gs-name>.<namespace>.svc` |
 | `FRP_SERVER_ADDR` | string | if frp | Hostname or IP of the frp server |
 | `FRP_SERVER_PORT` | int | no (default 7000) | frp server port; validated 1–65535 |
+| `FRP_CA_CERTIFICATE` | string (PEM) | no | One or more CA certificates. When set, frpc accepts the frp server only with a certificate signed by one of them that names `FRP_SERVER_ADDR`. When unset, the connection is encrypted but the server is not checked. A value with no valid certificate, or with any other PEM block, is fatal. |
 | `BACKING_SERVICE_PORT` | string | if frp | Port mappings for frp, format `name:localPort:remotePort:protocol,...` (e.g., `game:34197:30000:udp`); localPort and protocol come from the GameTemplate port, remotePort from `spec.networking.tunnel.frp.remotePorts` (F-052) |
 | `TAILSCALE_HOSTNAME` | string | if tailscale | MagicDNS hostname in the tailnet; fatal if unset for tailscale provider |
 | `TAILSCALE_TAGS` | string | no | Comma-separated requested tags. Whitespace/empty entries are removed, bare names receive `tag:`, duplicates are removed. Invalid tags fail startup. Requested tags must be granted by tailnet `tagOwners`; refusal does not fall back to an untagged identity. |
@@ -114,7 +116,7 @@ tunnel/
 | `BACKING_SERVICE_PORTS` | string | if tailscale or playit | Tailscale: `name:port:protocol,...`, only `tcp` and `udp`, at most 32 unique protocol/port pairs. Playit retains `name:port,...`. Upgrade operator and tunnel images together; ambiguous legacy Tailscale mappings fail closed. |
 | `PLAYIT_TUNNEL_NAME` | string | if playit | Required for the playit provider (fatal if unset); validated only, never passed to playitd |
 
-**Validation**: At startup, `loadConfig` enforces mutual requirement rules: frp mandates `FRP_SERVER_ADDR` and `BACKING_SERVICE_PORT`; tailscale mandates `TAILSCALE_HOSTNAME` and `BACKING_SERVICE_PORTS`; playit mandates `PLAYIT_TUNNEL_NAME` and `BACKING_SERVICE_PORTS`. Invalid `FRP_SERVER_PORT` values (non-numeric, out of range 1–65535) are fatal. Unknown `TUNNEL_TYPE` values are fatal.
+**Validation**: At startup, `loadConfig` enforces mutual requirement rules: frp mandates `FRP_SERVER_ADDR` and `BACKING_SERVICE_PORT`; tailscale mandates `TAILSCALE_HOSTNAME` and `BACKING_SERVICE_PORTS`; playit mandates `PLAYIT_TUNNEL_NAME` and `BACKING_SERVICE_PORTS`. Invalid `FRP_SERVER_PORT` values (non-numeric, out of range 1–65535) and `FRP_CA_CERTIFICATE` values are fatal. Unknown `TUNNEL_TYPE` values are fatal.
 
 ### Credentials & Secrets
 
@@ -133,6 +135,7 @@ Whitespace (leading/trailing newlines, spaces) is trimmed from credential values
 | Provider | Path | Format | Ownership |
 |---|---|---|---|
 | frp | `/tmp/gameplane-tunnel-frpc.toml` | TOML | Rendered by `renderFrpConfig`; read by frpc process |
+| frp | `/tmp/gameplane-tunnel-frp-ca.pem` | PEM | Only with `FRP_CA_CERTIFICATE`; written by `renderFrpConfig`; read by frpc through `transport.tls.trustedCaFile` |
 | playit | `/tmp/gameplane-tunnel-playit-auth` | Raw text (secret key) | Rendered by `renderPlayitConfig`; read by playitd via `--secret-path` flag |
 
 frp ports are validated as integers in 1–65535 before rendering; anything else is rejected and never written into the TOML. frp TOML strings (including `localIP`) are escaped, and control characters become `\uXXXX`. frp/playit config and secret files are recreated on each render: any existing path (including a symlink) is removed, then the file is created with `O_EXCL` at mode 0600, so a planted file cannot redirect the write or keep a wider mode. frp/playit rendered files use mode 0600 and are removed when `run` returns. Tailscale uses the state volume described below; no daemon config or CLI auth file is produced.
@@ -202,7 +205,7 @@ The tunnel configuration is anchored in the `GameServer` CRD at `spec.networking
 | `enabled` | bool | All providers | Must be true to create a tunnel Deployment |
 | `provider` | enum (frp\|tailscale\|playit) | All providers | Selects tunnel binary and config rendering strategy |
 | `credentialsSecretRef` | SecretNameRef (optional) | All providers | Required if enabled=true (enforced by kubebuilder validation) |
-| `frp` | FrpTunnelSpec (optional) | frp only | `serverAddr` (required), `serverPort` (optional, default 7000), `remotePorts[]` (required, min 1 item) |
+| `frp` | FrpTunnelSpec (optional) | frp only | `serverAddr` (required), `serverPort` (optional, default 7000), `caCertificate` (optional PEM, passed as `FRP_CA_CERTIFICATE`), `remotePorts[]` (required, min 1 item) |
 | `tailscale` | TailscaleTunnelSpec (optional) | tailscale only | `hostname` (optional, defaults to GameServer name), `tags[]` (optional, max 8) |
 | `playit` | PlayitTunnelSpec (optional) | playit only | `tunnelName` (optional, defaults to GameServer name) |
 
@@ -300,6 +303,7 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Config validation errors:** `TestLoadConfigMissingRequired`, `TestLoadConfigFrpMissingAddress`, `TestLoadConfigInvalidFrpPort`, `TestLoadConfigTailscaleMissingHostname`, `TestLoadConfigPlayitMissingTunnelName` verify that missing or invalid required fields are fatal with clear error messages.
 - **Credential reading:** `TestReadCredentialsSuccess`, `TestReadCredentialsMissingFile`, `TestReadCredentialsKeyNames`, `TestReadCredentialsUnknownTunnelType` verify credential path isolation (defense-in-depth `filepath.Rel` check) and per-provider key names.
 - **Config rendering:** frp and playit tests verify private file formats, escaping, credential delivery and invalid mappings.
+- **frp server certificate** (`frp_ca_test.go`): the CA is written and referenced only when set, and bad PEM, a private key or a non-certificate block is rejected at startup.
 - **Command building:** frp/playit tests check argv and fixed paths.
 - **Tailscale:** local socket regressions cover bidirectional TCP/UDP, peer isolation, shared session limits, idle eviction and shutdown. Lifecycle tests cover hostname/tag configuration, denied registration/tags, dual-stack listener creation, partial bind cleanup, online/offline readiness and hostname collisions. Operator tests verify protocol projection, readiness generation/probe requirements, unsupported protocols and EmptyDir/Recreate deployment wiring.
 - **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.

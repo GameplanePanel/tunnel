@@ -19,6 +19,7 @@ type Config struct {
 	// FRP-specific
 	FrpServerAddr      string
 	FrpServerPort      int
+	FrpCACertificate   string // PEM; empty leaves the frp server's certificate unchecked
 	BackingServicePort string // frp: "name:localPort:remotePort:protocol,..."
 
 	// Tailscale-specific
@@ -86,6 +87,14 @@ func loadConfig(getenv func(string) string) (Config, error) {
 				return Config{}, fmt.Errorf("invalid FRP_SERVER_PORT: %q", portStr)
 			}
 			cfg.FrpServerPort = port
+		}
+
+		if raw := getenv("FRP_CA_CERTIFICATE"); raw != "" {
+			ca, err := normalizeCACertificate(raw)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid FRP_CA_CERTIFICATE: %w", err)
+			}
+			cfg.FrpCACertificate = ca
 		}
 
 		cfg.BackingServicePort = getenv("BACKING_SERVICE_PORT")

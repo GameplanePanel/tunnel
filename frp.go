@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +52,15 @@ transport.tcpMuxKeepaliveInterval = 5
 `, escapeTomlString(cfg.GameServerUID), escapeTomlString(cfg.FrpServerAddr), cfg.FrpServerPort, escapeTomlString(token),
 		frpAdminAddr, frpAdminPort, frpAdminUser, escapeTomlString(token))
 
+	// frpc checks the server's certificate, including that it names serverAddr,
+	// only when trustedCaFile is set; without it any certificate is accepted.
+	if cfg.FrpCACertificate != "" {
+		if err := writePrivateFile(frpCAPath, []byte(cfg.FrpCACertificate)); err != nil {
+			return "", fmt.Errorf("write frp CA certificate: %w", err)
+		}
+		config += fmt.Sprintf("transport.tls.enable = true\ntransport.tls.trustedCaFile = %q\n", frpCAPath)
+	}
+
 	// Parse BACKING_SERVICE_PORT format:
 	// "name:localPort:remotePort:protocol,name:localPort:remotePort:protocol,...".
 	// localPort is the backing Service's own port (from the GameTemplate's
@@ -93,6 +105,33 @@ remotePort = %d
 	}
 
 	return frpConfigPath, nil
+}
+
+// normalizeCACertificate returns the certificates in raw re-encoded as PEM.
+// Text around the blocks is dropped. It rejects input with no certificate, an
+// unparseable one, or any other block type, so a private key pasted by mistake
+// is refused instead of written out, and a bad CA never means "unchecked".
+func normalizeCACertificate(raw string) (string, error) {
+	var out bytes.Buffer
+	rest := []byte(raw)
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return "", fmt.Errorf("unexpected PEM block %q, want only CERTIFICATE", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return "", fmt.Errorf("parse certificate: %w", err)
+		}
+		out.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}))
+	}
+	if out.Len() == 0 {
+		return "", errors.New("no PEM certificate found")
+	}
+	return out.String(), nil
 }
 
 // frpMapping is one "name:localPort:remotePort:protocol" entry of
