@@ -235,8 +235,9 @@ The playit provider alone needs RBAC because it must patch the GameServer's stat
 **NetworkPolicy** (all providers):
 - A per-server egress policy (`<gameserver-name>-tunnel-egress`) admits outbound traffic from the tunnel pod to:
   - DNS (UDP/TCP port 53, all destinations)
-  - Relay control plane ports (provider-specific: TCP 7000 for frp, TCP 443 + UDP 41641 for tailscale, playit: unrestricted egress (all ports, all protocols, any destination))
-  - Container advertised ports (inbound relay traffic forwarded to the game)
+  - Relay provider ports on public addresses only (frp: TCP `serverPort`, default 7000; tailscale: TCP 443 + UDP 41641; playit: all ports and protocols). Private and link-local ranges stay closed (chart value `networkPolicies.tunnelEgress.exceptCIDRs`), except `allowCIDRs` and an frp `serverAddr` written as an IP (never loopback, link-local, unspecified or multicast)
+  - This server's game and waker pods on the advertised ports (inbound relay traffic forwarded to the game)
+- With the operator's `--restrict-tunnel-egress`, the policy admits only the last rule, and `<gameserver-name>-tunnel-ingress` admits the tunnel pod to those pods. Administrators then supply the DNS and provider egress policies.
 
 Without this policy, the default-deny egress rule in the games namespace would silently drop relay connections.
 
