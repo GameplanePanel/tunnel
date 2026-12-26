@@ -6,7 +6,8 @@
 // Configuration and contract (see operator/internal/controller/gameserver_tunnel.go
 // on the operator side, which is authoritative):
 //
-//   - Env: GAMESERVER_NAME, GAMESERVER_NAMESPACE, TUNNEL_TYPE (frp|tailscale|playit).
+//   - Env: GAMESERVER_NAME, GAMESERVER_NAMESPACE, TUNNEL_TYPE (frp|tailscale|playit);
+//     optional TUNNEL_PKI_DIR, the folder of the certificate that the metrics port needs.
 //   - frp: FRP_SERVER_ADDR, BACKING_SERVICE_DNS, BACKING_SERVICE_PORT, GAMESERVER_UID; optional FRP_SERVER_PORT,
 //     FRP_CA_CERTIFICATE.
 //   - tailscale: TAILSCALE_HOSTNAME, BACKING_SERVICE_DNS, BACKING_SERVICE_PORTS;
@@ -156,6 +157,7 @@ func run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	defer startRelayMetrics(ctx, cfg.PKIDir, h)()
 	defer closeHealth()
 	return superviseRelay(ctx, h, relayHealthCheck(cfg, creds), func(attemptCtx context.Context) error {
 		log.Printf("starting %s relay process", cfg.TunnelType)
