@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,31 +17,31 @@ const (
 	// healthQueryTimeout bounds one provider health query.
 	healthQueryTimeout = 2 * time.Second
 
-	// relayHealthAddr is the health and metrics listen address every
-	// provider serves on (Pod TCP 8091).
+	// relayHealthAddr is the health listen address every provider serves on
+	// (Pod TCP 8091). Metrics have their own, relayMetricsAddr.
 	relayHealthAddr = ":8091"
 
-	// Timeouts of the health and metrics HTTP server.
+	// Timeouts of the health server and the metrics server.
 	relayHealthReadHeaderTimeout = 2 * time.Second
 	relayHealthReadTimeout       = 5 * time.Second
 	relayHealthWriteTimeout      = 5 * time.Second
 	relayHealthIdleTimeout       = 10 * time.Second
 )
 
-// Connection states a relayObservation may carry; a closed set so the health
-// endpoint and metrics never expose provider text.
+// Connection states a relayObservation may carry; a closed set so the metrics
+// never expose provider text.
 const (
 	connConnected   = "connected"
 	connUnknown     = "unknown"
 	connUnavailable = "unavailable"
 )
 
-// Only closed-set, non-sensitive state reaches the health endpoint. Never put
+// Only closed-set, non-sensitive state reaches the metrics. Never put
 // provider response text, credentials, login links or target addresses here.
 type relayObservation struct {
-	Connection string `json:"connection"`
-	Forwards   bool   `json:"forwardsRegistered"`
-	Assigned   bool   `json:"endpointAssigned"`
+	Connection string
+	Forwards   bool
+	Assigned   bool
 }
 
 // ready reports whether the relay is connected, its forwards are registered
@@ -51,15 +50,15 @@ func (o relayObservation) ready() bool {
 	return o.Connection == connConnected && o.Forwards && o.Assigned
 }
 
-// relaySnapshot is the answer served on /status: an observation plus whether
-// it is fresh and ready, and when it was taken.
+// relaySnapshot is an observation plus whether it is fresh and ready, and when
+// it was taken.
 type relaySnapshot struct {
 	relayObservation
-	Ready   bool `json:"ready"`
+	Ready   bool
 	checked time.Time
 }
 
-// relayHealth holds the latest relay observation behind /readyz, /status and
+// relayHealth holds the latest relay observation behind /readyz and
 // /metrics. It is shared by the supervisor loop and the HTTP handlers.
 type relayHealth struct {
 	// Immutable provider capability, independent of fresh observation state.
@@ -129,30 +128,33 @@ func (h *relayHealth) snapshot(now time.Time) relaySnapshot {
 	return relaySnapshot{relayObservation: h.observation, Ready: h.observation.ready(), checked: h.checked}
 }
 
-// relayHealthHandler serves /healthz (liveness), /readyz, /status and /metrics.
+// relayHealthHandler answers the kubelet: /healthz (liveness) and /readyz, GET
+// only, "ok" or "not ok" and no detail, since this port has no caller check.
 func relayHealthHandler(h *relayHealth) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", relayMetrics(h))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !h.snapshot(time.Now()).Ready {
-			http.Error(w, "relay connection or forwards not confirmed", http.StatusServiceUnavailable)
-			return
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/healthz" && r.URL.Path != "/readyz":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method != http.MethodGet:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case r.URL.Path == "/readyz" && !h.snapshot(time.Now()).Ready:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("not ok"))
+		default:
+			_, _ = w.Write([]byte("ok"))
 		}
-		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(h.snapshot(time.Now()))
-	})
-	return mux
 }
 
-// newRelayHealthServer builds the health and metrics server every provider
-// serves on Pod TCP 8091.
+// newRelayHealthServer builds the health server every provider serves on Pod
+// TCP 8091.
 func newRelayHealthServer(h *relayHealth) *http.Server {
+	return newRelayServer(relayHealthHandler(h))
+}
+
+func newRelayServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           relayHealthHandler(h),
+		Handler:           handler,
 		ReadHeaderTimeout: relayHealthReadHeaderTimeout,
 		ReadTimeout:       relayHealthReadTimeout,
 		WriteTimeout:      relayHealthWriteTimeout,

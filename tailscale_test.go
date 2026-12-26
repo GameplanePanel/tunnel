@@ -289,7 +289,7 @@ func TestTailnetFailedAttemptRemainsKnownDuringRetry(t *testing.T) {
 			t.Fatalf("failed attempt readyz=%d", rec.Code)
 		}
 		metrics := httptest.NewRecorder()
-		handler.ServeHTTP(metrics, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+		relayMetrics(history).ServeHTTP(metrics, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 		for _, want := range []string{"gameplane_tunnel_connection_known 1\n", "gameplane_tunnel_connected 0\n", "gameplane_tunnel_ready 0\n"} {
 			if !strings.Contains(metrics.Body.String(), want) {
 				t.Fatalf("failed attempt missing %q: %s", want, metrics.Body.String())
@@ -352,7 +352,7 @@ func TestTailnetHealthNeedsForwardingReadiness(t *testing.T) {
 		}
 	}
 	metrics := httptest.NewRecorder()
-	handler.ServeHTTP(metrics, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	relayMetrics(history).ServeHTTP(metrics, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	for _, want := range []string{"gameplane_tunnel_connection_known 1\n", "gameplane_tunnel_connected 0\n", "gameplane_tunnel_ready 0\n"} {
 		if !strings.Contains(metrics.Body.String(), want) {
 			t.Fatalf("confirmed tailnet failure missing %q: %s", want, metrics.Body.String())

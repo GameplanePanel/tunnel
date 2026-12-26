@@ -22,7 +22,7 @@ Relay client supervisor that configures and supervises frp/playit child processe
 8. Forward SIGTERM for graceful shutdown, waiting up to 10 seconds before SIGKILL.
 9. (Playit only) Poll playitd's IPC control socket for the assigned relay addresses and patch them into the GameServer's `status.tunnelEndpoints`, which the operator validates and merges into `status.endpoints` (see "Playit Address Reporting").
 10. Tailscale readiness requires an online tailnet identity with the requested hostname/tags and all forwarding listeners active. Invalid or denied tags remain not ready; there is no untagged fallback.
-11. Expose cached provider evidence as bounded Prometheus gauges on `/metrics` at the existing health port 8091, including known/unknown connection, confirmed forwards/assignment and observation timestamp. Scraping never queries the provider; unknown or stale connection evidence has no `connected` value. Tailscale uses the same snapshot for readiness and metrics. See [`docs/monitoring.md`](https://github.com/GameplanePanel/Gameplane/blob/master/docs/monitoring.md).
+11. Expose cached provider evidence as bounded Prometheus gauges on `/metrics`, on port 9092 over mTLS (see "Metrics port"), including known/unknown connection, confirmed forwards/assignment and observation timestamp. Scraping never queries the provider; unknown or stale connection evidence has no `connected` value. Tailscale uses the same snapshot for readiness and metrics. See [`docs/monitoring.md`](https://github.com/GameplanePanel/Gameplane/blob/master/docs/monitoring.md).
 
 ## Non-goals / boundaries
 
@@ -47,8 +47,9 @@ tunnel/
 ├── playit_ipc.go           # playit: IPC client for playitd's control socket (hello, get_state, frame decoding)
 ├── playit_reporter.go      # playit: maps playitd's addresses to backing ports; patches status.tunnelEndpoints; reporter loop
 ├── supervise.go            # Relay supervision: attempt lifecycle, health monitor, error classification, exponential backoff
-├── relay_health.go         # Health state and freshness; /healthz, /readyz, /status handlers and server; per-provider health query
+├── relay_health.go         # Health state and freshness; /healthz and /readyz handler and server; per-provider health query
 ├── relay_metrics.go        # /metrics: bounded relay health gauges
+├── metrics_server.go       # Metrics port: mTLS for the monitoring certificate
 ├── forward_metrics.go      # Tailscale forwarding counters and the UDP latency histogram
 ├── tailscale.go            # Embedded tsnet node lifecycle, tag parsing, health and identity checks
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
@@ -63,6 +64,7 @@ tunnel/
 ├── frp_ca_test.go          # frp server certificate: CA parsing, rendering and rejection
 ├── frp_health_test.go      # frp health: empty BACKING_SERVICE_PORT entries ignored, malformed ones unknown
 ├── relay_metrics_test.go   # /metrics output for unknown, stale and unsupported health
+├── metrics_server_test.go  # Metrics port: which certificates get in; health port answers
 ├── playit_reporter_test.go # Fake playitd IPC server + httptest API server tests for the reporter
 ├── tailscale_test.go       # Registration configuration and readiness lifecycle
 ├── tailscale_retry_test.go # Retry escalation and health confirmation across attempts
@@ -105,6 +107,7 @@ tunnel/
 | `GAMESERVER_UID` | string | if frp | Immutable GameServer UID, used as frpc `user`; nonempty, up to 128 letters/digits/hyphens. No namespace/name fallback. |
 | `TUNNEL_TYPE` | enum (frp\|tailscale\|playit) | yes | Relay provider to use |
 | `BACKING_SERVICE_DNS` | string | yes | DNS name of the game pod Service, format `<gs-name>.<namespace>.svc` |
+| `TUNNEL_PKI_DIR` | path | no | Folder with this tunnel's own certificate and the authority of the install (`tls.crt`, `tls.key`, `ca.crt`). Without it there is no metrics port |
 | `FRP_SERVER_ADDR` | string | if frp | Hostname or IP of the frp server |
 | `FRP_SERVER_PORT` | int | no (default 7000) | frp server port; validated 1–65535 |
 | `FRP_CA_CERTIFICATE` | string (PEM) | no | One or more CA certificates. When set, frpc accepts the frp server only with a certificate signed by one of them that names `FRP_SERVER_ADDR`. When unset, the connection is encrypted but the server is not checked. A value with no valid certificate, or with any other PEM block, is fatal. |
@@ -307,7 +310,7 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Command building:** frp/playit tests check argv and fixed paths.
 - **Tailscale:** local socket regressions cover bidirectional TCP/UDP, peer isolation, shared session limits, idle eviction and shutdown. Lifecycle tests cover hostname/tag configuration, denied registration/tags, dual-stack listener creation, partial bind cleanup, online/offline readiness and hostname collisions. Operator tests verify protocol projection, readiness generation/probe requirements, unsupported protocols and EmptyDir/Recreate deployment wiring.
 - **Exponential backoff:** `TestExponentialBackoff`, `TestExponentialBackoffCap`, `TestExponentialBackoffNeverZeroAcrossLifetimeRetries` verify delay calculations, the 300-second cap and that the delay never wraps to zero.
-- **Relay health and metrics** (`relay_health_test.go`, `frp_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz`, `/status` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery`, `TestFrpHealthIgnoresEmptyPortEntries` (empty entries are skipped like the renderer, malformed ones stay unknown) and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
+- **Relay health and metrics** (`relay_health_test.go`, `frp_health_test.go`, `relay_metrics_test.go`): `TestRelayHealthExpiresAndResetsOnlyAfterConfirmedInterval` and `TestRelayHealthHTTPSeparatesLivenessAndReadiness` cover freshness, the backoff reset interval and the `/healthz`, `/readyz` split. `TestFrpHealthRequiresEveryRegisteredProxy`, `TestFrpHealthCancelsBlockedProviderQuery`, `TestFrpHealthIgnoresEmptyPortEntries` (empty entries are skipped like the renderer, malformed ones stay unknown) and `TestPlayitCachedRunningCannotConfirmConnection` cover provider evidence. `TestSupervisionBoundsCleanExitRetriesAndCancels` and `TestExitedChildCannotBeMadeReadyByLateStatus` cover the supervised attempt lifecycle. `TestRelayMetrics*` cover unknown, stale, recovered and unsupported-health metrics.
 - **Helpers** (`helpers_test.go`): table tests for `peerAddr`, `tailnetReady`, `checkTailnetHostname`, `tailnetHealthObservation`, the latency histogram buckets, the exact `writeMetrics` text, port parsing (`parseValidPort`, `parsePort`, `parsePortNumber`, `destinationPort`), `validFrpIdentity`, `splitFrpMapping` and the retry waits.
 - **Benchmark driver** (`internal/relayload/load_test.go`, `cmd/relay-load/`): profile bounds and the sample cap, percentile indexes, `Measure` against an invalid profile, an unresolvable endpoint, a cancelled context and a real loopback echo; the echo server's size window and shutdown; `run`'s error paths; the TCP mode (`tcp_test.go`, `tcp_echo_test.go`): network validation, a loopback TCP echo, unresolvable and refused targets, and the TCP echo server's shutdown and errors; cancellation during a measurement (`cancel_test.go`). Listeners bind only to `127.0.0.1:0`; the invalid-profile and cancelled-context cases target `127.0.0.1:9` and send nothing.
 - **Tailnet retry health:** production and retry regressions share `tailnetRetryObserver`. Tests verify failed authentication, denied tags and listener failures never record a ready observation or reset escalation, and only continuous fresh health resets the delay.
@@ -335,11 +338,21 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 - **Related specs:** `operator/specs.md` (CRD reconciliation), `api/specs.md` (endpoint reporting)
 - **Gameplane [`AGENTS.md`](https://github.com/GameplanePanel/Gameplane/blob/master/AGENTS.md):** "Kubernetes primitives first" (core rule 9) and "Operator authority" (core rule 10)
 
+## Metrics port
+
+`metrics_server.go` serves `/metrics`, and nothing else, on Pod TCP 9092. TLS 1.3
+with a client certificate: it must come from the authority in `ca.crt` and name the
+part `monitoring` (`spiffe://gameplane.internal/ns/<namespace>/part/monitoring`).
+The files are read again for every connection, so a renewed certificate needs no
+restart. Metrics never stop a relay: a port that is taken is logged, and an
+unreadable certificate fails the scrape only.
+
 ## Relay health and identity contract (#721, #723)
 
 `relay_health.go` owns the wrapper health state and its HTTP interface, `supervise.go`
 the supervised attempt lifecycle, and `frp.go` / `playit.go` the provider health
-observations. `/healthz`, `/readyz` and `/status` listen on Pod TCP 8091.
+observations. `/healthz` and `/readyz` listen on Pod TCP 8091, for `GET` only, and answer
+`ok` or `not ok` without a detail: the port has no caller check.
 The startup probe checks wrapper liveness; frp's readiness probe requires actual
 provider evidence. Playit Pod readiness uses `/healthz`, independently of its
 unknown relay connection. No liveness probe restarts a healthy wrapper for a provider
