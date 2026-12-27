@@ -25,6 +25,9 @@ jobs:
   ci:
     uses: GameplanePanel/Gameplane/.github/workflows/go-component.yaml@290ec6e030b31f71a9f9449ac50b7bfed086cc3f # master
     with:
+      # The relay client's side of Gameplane#1463, whose chart serves its metrics over mTLS.
+      # Remove this once that pull request is on Gameplane's master.
+      gameplane-ref: 70e2e10eaeb5b42ea08291fa35b44422beb07240
       dockerfiles: Dockerfile.frp Dockerfile.tailscale Dockerfile.playit
       # Profile local UDP forwarding against direct echo (moved from Gameplane's go job).
       amd64-extra: |
