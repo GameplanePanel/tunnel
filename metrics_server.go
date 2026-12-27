@@ -68,7 +68,9 @@ func newRelayMetricsServer(pkiDir string, h *relayHealth) *http.Server {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return nil, errors.New("no certificate was chosen for this connection")
 		},
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return monitoringTLS(pkiDir) },
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			return againIfMissing(func() (*tls.Config, error) { return monitoringTLS(pkiDir) })
+		},
 	}
 	return server
 }
