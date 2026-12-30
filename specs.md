@@ -223,7 +223,7 @@ The operator's `reconcileTunnel` reconciler materializes these fields into the t
 - Replicas: 1 (never zero during sleep); 0 while the operator refuses the credentials Secret (`TunnelReady=False`, reason `TunnelCredentialRefused`), so a tunnel already running with it stops
 - Container name: `tunnel`
 - Security context: uid 65532 (nonroot), runAsNonRoot=true, allowPrivilegeEscalation=false, ALL capabilities dropped
-- Mounts: read-only Secret at `/etc/gameplane/tunnel-auth` (if credentialsSecretRef is set; the operator refuses to mount a Secret with no `ownerReference` to the GameServer — see operator/specs.md's TunnelReady condition)
+- Mounts: read-only Secret at `/etc/gameplane/tunnel-auth` (if credentialsSecretRef is set; the operator refuses to mount a Secret with no `ownerReference` to the GameServer, or one that has another purpose (a reserved service credential, the backup repository Secret, a template credential or a Secret used in `spec.env`) — see operator/specs.md's TunnelReady condition)
 
 **RBAC** (playit provider only):
 - ServiceAccount: `<gameserver-name>-tunnel`
