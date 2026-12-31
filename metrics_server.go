@@ -69,7 +69,7 @@ func newRelayMetricsServer(pkiDir string, h *relayHealth) *http.Server {
 			return nil, errors.New("no certificate was chosen for this connection")
 		},
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			return againIfMissing(func() (*tls.Config, error) { return monitoringTLS(pkiDir) })
+			return againIfMissing(func() (*tls.Config, error) { return monitoringTLS(pkiDir, &h.refused) })
 		},
 	}
 	return server
@@ -77,7 +77,7 @@ func newRelayMetricsServer(pkiDir string, h *relayHealth) *http.Server {
 
 // monitoringTLS is the configuration of one new connection. The files are read
 // each time, so a renewed certificate needs no restart.
-func monitoringTLS(dir string) (*tls.Config, error) {
+func monitoringTLS(dir string, refused *refusedCallers) (*tls.Config, error) {
 	// Kubernetes swaps the "..data" link when it renews a mounted Secret.
 	// Reading behind it keeps the three files from one generation.
 	if generation, err := filepath.EvalSymlinks(filepath.Join(dir, "..data")); err == nil {
@@ -103,18 +103,16 @@ func monitoringTLS(dir string) (*tls.Config, error) {
 		MinVersion:             tls.VersionTLS13,
 		Certificates:           []tls.Certificate{cert},
 		ClientCAs:              callers,
-		ClientAuth:             tls.RequireAndVerifyClientCert,
+		ClientAuth:             tls.RequestClientCert,
 		NextProtos:             []string{"h2", "http/1.1"},
 		SessionTicketsDisabled: true,
-		// The chain of the certificate is already verified here.
 		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("no client certificate")
+			reason, caller := refusal(state.PeerCertificates, callers)
+			if reason == "" {
+				return nil
 			}
-			if role := roleOf(state.PeerCertificates[0]); role != monitoringRole {
-				return fmt.Errorf("the role %q may not read the metrics", role)
-			}
-			return nil
+			refused.record(reason, caller)
+			return fmt.Errorf("the caller %q may not read the metrics: %s", caller, reason)
 		},
 	}, nil
 }

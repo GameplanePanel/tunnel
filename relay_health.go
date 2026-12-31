@@ -64,6 +64,7 @@ type relayHealth struct {
 	// Immutable provider capability, independent of fresh observation state.
 	connectionUnsupported bool
 	forwarding            *forwardTelemetry
+	refused               refusedCallers
 	mu                    sync.Mutex
 	supervisorUnavailable bool
 	observation           relayObservation

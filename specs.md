@@ -50,6 +50,7 @@ tunnel/
 ├── relay_health.go         # Health state and freshness; /healthz and /readyz handler and server; per-provider health query
 ├── relay_metrics.go        # /metrics: bounded relay health gauges
 ├── metrics_server.go       # Metrics port: mTLS for the monitoring certificate
+├── refused.go              # Metrics port: check of the caller; log and counter of refused ones
 ├── forward_metrics.go      # Tailscale forwarding counters and the UDP latency histogram
 ├── tailscale.go            # Embedded tsnet node lifecycle, tag parsing, health and identity checks
 ├── tailscale_forward.go    # Bounded TCP/UDP bridge to the fixed Service
@@ -344,6 +345,9 @@ The maintainer explicitly approved ending the stdlib-only policy for tsnet in #7
 `metrics_server.go` serves `/metrics`, and nothing else, on Pod TCP 9092. TLS 1.3
 with a client certificate: it must come from the authority in `ca.crt` and name the
 part `monitoring` (`spiffe://gameplane.internal/ns/<namespace>/part/monitoring`).
+Any other caller is refused in the handshake, logged with the name in its certificate
+and nothing else from it, and counted in `gameplane_tls_refused_callers_total{reason}`
+(`no_certificate`, `unknown_authority`, `expired`, `role_not_allowed`).
 The files are read again for every connection, so a renewed certificate needs no
 restart. Metrics never stop a relay: a port that is taken is logged, and an
 unreadable certificate fails the scrape only.

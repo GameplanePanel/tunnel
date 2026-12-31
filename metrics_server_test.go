@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -144,6 +145,15 @@ func TestMetricsNeedTheMonitoringCertificate(t *testing.T) {
 	} {
 		if _, _, err := get("/metrics", folder); err == nil {
 			t.Errorf("%s was let in", name)
+		}
+	}
+	_, body, err := get("/metrics", scraper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for reason, count := range map[string]int{refusedNoCertificate: 1, refusedUnknownAuthority: 1, refusedExpired: 0, refusedRole: 2} {
+		if want := fmt.Sprintf("gameplane_tls_refused_callers_total{reason=%q} %d\n", reason, count); !strings.Contains(body, want) {
+			t.Errorf("the metrics lack %q:\n%s", want, body)
 		}
 	}
 
