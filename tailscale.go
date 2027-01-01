@@ -116,6 +116,7 @@ func runTailscale(ctx context.Context, cfg Config, authKey string) error {
 	healthDone := make(chan error, 1)
 	go func() { healthDone <- health.Serve(listener) }()
 	defer func() { _ = health.Close() }()
+	defer startRelayMetrics(ctx, cfg.PKIDir, healthHistory)()
 	backoff := &exponentialBackoff{}
 	for ctx.Err() == nil {
 		server, tags, err := tailscaleServer(cfg, authKey)

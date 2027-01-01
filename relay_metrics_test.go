@@ -21,7 +21,7 @@ func TestRelayMetricsUnknownStaleAndRecovery(t *testing.T) {
 	} {
 		h.observe(time.Now().Add(-tc.age), tc.state, nil)
 		w := httptest.NewRecorder()
-		relayHealthHandler(h).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/metrics", nil))
+		relayMetrics(h).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/metrics", nil))
 		body := w.Body.String()
 		if !strings.Contains(body, "gameplane_tunnel_ready "+tc.ready+"\n") {
 			t.Fatal(body)
@@ -41,7 +41,7 @@ func TestRelayMetricsDistinguishUnsupportedHealth(t *testing.T) {
 		h := &relayHealth{connectionUnsupported: unsupported}
 		h.observe(time.Now(), relayObservation{Connection: "unknown", Assigned: true}, nil)
 		w := httptest.NewRecorder()
-		relayHealthHandler(h).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/metrics", nil))
+		relayMetrics(h).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/metrics", nil))
 		want := "gameplane_tunnel_connection_supported 1\n"
 		if unsupported {
 			want = "gameplane_tunnel_connection_supported 0\n"

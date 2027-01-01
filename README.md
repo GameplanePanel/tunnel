@@ -13,7 +13,9 @@ address while the game sleeps, so a connection attempt can still wake the server
 | Tailscale | `tunnel-tailscale` (`Dockerfile.tailscale`) | embedded `tailscale.com/tsnet` node that forwards advertised TCP/UDP ports to the GameServer's Service |
 | playit | `tunnel-playit` (`Dockerfile.playit`) | supervises `playitd` and reports the assigned addresses into `status.tunnelEndpoints` |
 
-`/healthz`, `/readyz`, `/status` and `/metrics` are served on port 8091.
+Port 8091 answers the kubelet: `/healthz` and `/readyz` say `ok` or `not ok` and nothing else.
+`/metrics` is on port 9092 over mTLS, for the certificate that Gameplane gives its monitoring
+add-on. It needs `TUNNEL_PKI_DIR`, which the operator sets.
 
 ## Using it
 

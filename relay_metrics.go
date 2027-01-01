@@ -20,6 +20,7 @@ func relayMetrics(h *relayHealth) http.Handler {
 		if h.forwarding != nil {
 			h.forwarding.writeMetrics(w)
 		}
+		h.refused.writeMetrics(w)
 		now := time.Now()
 		snapshot := h.snapshot(now)
 		checked := snapshot.checked

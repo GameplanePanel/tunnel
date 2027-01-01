@@ -23,6 +23,7 @@ import argparse
 import json
 import platform
 import shutil
+import ssl
 import subprocess
 import tempfile
 import time
@@ -84,8 +85,25 @@ def cpu_seconds(name):
     return int(Path(f"/sys/fs/cgroup/cpuacct/docker/{cid}/cpuacct.usage").read_text()) / 1e9
 
 
-def counters(relay_ip):
-    body = urllib.request.urlopen(f"http://{relay_ip}:8091/metrics", timeout=5).read().decode()
+def issue(work, folder, identity):
+    """Write a certificate that names a Gameplane part, as the operator issues it."""
+    out = Path(work, folder)
+    out.mkdir(mode=0o755)
+    ca = Path(work, "ca")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-keyout", f"{out}/tls.key", "-out", f"{out}/tls.crt", "-days", "2", "-subj", f"/CN={folder}",
+                    "-CA", f"{ca}/tls.crt", "-CAkey", f"{ca}/tls.key", "-addext", "basicConstraints=critical,CA:FALSE",
+                    "-addext", f"subjectAltName=URI:spiffe://gameplane.internal/ns/bench/{identity},DNS:relay"],
+                   check=True, capture_output=True)
+    shutil.copy(ca / "tls.crt", out / "ca.crt")
+    (out / "tls.key").chmod(0o644)  # the relay's container user is not ours
+
+
+def counters(relay_ip, work):
+    context = ssl.create_default_context(cafile=f"{work}/monitoring/ca.crt")
+    context.check_hostname = False  # reached by address; the authority is this run's own
+    context.load_cert_chain(f"{work}/monitoring/tls.crt", f"{work}/monitoring/tls.key")
+    body = urllib.request.urlopen(f"https://{relay_ip}:9092/metrics", timeout=5, context=context).read().decode()
     wanted = ("gameplane_tunnel_flow_rejections_total", "gameplane_tunnel_udp_queue_drops_total",
               "gameplane_tunnel_udp_forwarded_packets_total")
     return {k: float(v) for k, v in (line.rsplit(" ", 1) for line in body.splitlines() if line.startswith(wanted))}
@@ -96,6 +114,12 @@ def setup(args, work):
                     "-nodes", "-keyout", f"{work}/key.pem", "-out", f"{work}/cert.pem", "-days", "2",
                     "-subj", "/CN=headscale", "-addext", "subjectAltName=DNS:headscale"],
                    check=True, capture_output=True)
+    Path(work, "ca").mkdir()
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", f"{work}/ca/tls.key", "-out", f"{work}/ca/tls.crt", "-days", "2", "-subj", "/CN=bench-ca"],
+                   check=True, capture_output=True)
+    issue(work, "pki", "server/bench/part/tunnel")
+    issue(work, "monitoring", "part/monitoring")
     Path(work, "config.yaml").write_text(HEADSCALE_CONFIG)
     Path(work, "data").mkdir()
     subprocess.run(["docker", "network", "create", NETWORK], capture_output=True)
@@ -116,7 +140,8 @@ def setup(args, work):
            "-e", "TS_CONTROL_URL=https://headscale:443", "-e", "GAMESERVER_NAME=bench",
            "-e", "GAMESERVER_NAMESPACE=bench", "-e", "GAMESERVER_UID=bench", "-e", "TUNNEL_TYPE=tailscale",
            "-e", "BACKING_SERVICE_DNS=bench.bench.svc", "-e", "TAILSCALE_HOSTNAME=relay",
-           "-e", "BACKING_SERVICE_PORTS=u:9000:udp,t:9000:tcp",
+           "-e", "BACKING_SERVICE_PORTS=u:9000:udp,t:9000:tcp", "-e", "TUNNEL_PKI_DIR=/etc/gameplane/pki",
+           "-v", f"{work}/pki:/etc/gameplane/pki:ro",
            "-v", f"{work}/auth:/etc/gameplane/tunnel-auth:ro", "-v", f"{work}/cert.pem:/etc/ca.pem:ro",
            args.image, "/bin/tunnel")
     for peer in PEERS:
@@ -147,12 +172,12 @@ def drive(peer, network, sockets, seconds, target, image):
     return json.loads(run.stdout) if run.returncode == 0 else {"error": run.stderr.strip()}
 
 
-def trial(out, experiment, series, route, peers, network, total, seconds, target, relay_ip, image):
+def trial(out, experiment, series, route, peers, network, total, seconds, target, relay_ip, work, image):
     watched = ["relay", "headscale", *peers]
-    before, c0 = {n: cpu_seconds(n) for n in watched}, counters(relay_ip)
+    before, c0 = {n: cpu_seconds(n) for n in watched}, counters(relay_ip, work)
     with ThreadPoolExecutor(len(peers)) as pool:
         parts = list(pool.map(lambda p: drive(p, network, total // len(peers), seconds, target, image), peers))
-    after, c1 = {n: cpu_seconds(n) for n in watched}, counters(relay_ip)
+    after, c1 = {n: cpu_seconds(n) for n in watched}, counters(relay_ip, work)
     ok = [p for p in parts if "error" not in p]
     record = {"experiment": experiment, "series": series, "route": route, "network": network, "peers": len(peers),
               "offeredPerSecond": total * 128, "kernel": platform.release(),
@@ -196,7 +221,7 @@ def main():
                 for network in ("udp", "tcp"):
                     for route, peer in (("tailscale-direct", "peer1"), ("tailscale-derp", "derp1")):
                         trial(out, "single-peer", 1, route, [peer], network, total, args.seconds, tailnet,
-                              relay_ip, args.image)
+                              relay_ip, work, args.image)
             routes = [("direct", PEERS[:4], direct), ("tailscale-direct", PEERS[:4], tailnet),
                       ("tailscale-derp", PEERS[4:], tailnet)]
             for series in (1, 2):
@@ -204,7 +229,7 @@ def main():
                     for network in ("udp", "tcp"):
                         for route, peers, target in (routes if series == 1 else routes[::-1]):
                             trial(out, "multi-peer", series, route, peers, network, total, args.seconds, target,
-                                  relay_ip, args.image)
+                                  relay_ip, work, args.image)
     finally:
         subprocess.run(["docker", "rm", "-f", *names], capture_output=True)
         subprocess.run(["docker", "network", "rm", NETWORK], capture_output=True)

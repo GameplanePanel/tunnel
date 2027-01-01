@@ -52,8 +52,11 @@ func TestRelayHealthHTTPSeparatesLivenessAndReadiness(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		want := http.StatusOK
-		if path == "/readyz" {
+		switch path {
+		case "/readyz":
 			want = http.StatusServiceUnavailable
+		case "/status":
+			want = http.StatusNotFound
 		}
 		if w.Code != want {
 			t.Fatalf("%s status=%d want=%d", path, w.Code, want)

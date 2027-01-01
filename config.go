@@ -14,6 +14,7 @@ type Config struct {
 	TunnelType          string // "frp", "tailscale", or "playit"
 
 	// Common
+	PKIDir            string // folder with this tunnel's own certificate; empty turns the metrics port off
 	BackingServiceDNS string // the backing Service's DNS name (frp localIP, Tailscale forward target; required for all providers)
 
 	// FRP-specific
@@ -53,6 +54,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		GameServerUID:       getenv("GAMESERVER_UID"),
 		TunnelType:          getenv("TUNNEL_TYPE"),
 		BackingServiceDNS:   getenv("BACKING_SERVICE_DNS"),
+		PKIDir:              getenv("TUNNEL_PKI_DIR"),
 	}
 
 	if cfg.GameServerName == "" {

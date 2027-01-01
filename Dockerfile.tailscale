@@ -25,5 +25,5 @@ FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=build /out/tunnel /tunnel
 USER 65532:65532
-EXPOSE 8091/tcp
+EXPOSE 8091/tcp 9092/tcp
 ENTRYPOINT ["/tunnel"]
