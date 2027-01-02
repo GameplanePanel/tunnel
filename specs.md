@@ -82,6 +82,7 @@ tunnel/
 │   └── tcp_test.go         # Network validation and TCP measurement: echo, unresolvable and refused targets
 ├── bench/                  # frp_udp.py: loopback UDP comparison; frp_netns.py: UDP+TCP across network namespaces; tailscale_headscale.py: Tailscale relay on a private Headscale (direct and DERP); results/ holds recorded series
 ├── frpc/                   # Separate module (go.mod, go.sum) that pins frp and newer x/net and x/crypto; Dockerfile.frp builds frpc from it; CI scans the built frpc binary with govulncheck because the shared `govulncheck ./...` run does not cover this nested module
+├── docs/                   # tailscale-forwarding-integration.md: manual check of Tailscale forwarding on a real tailnet
 ├── system-deps.toml        # System packages the dev container profiles install for this repository
 ├── README.md, specs.md     # Overview and this contract
 ├── AGENTS.md, CLAUDE.md    # Contributor and AI assistant rules
@@ -174,7 +175,7 @@ The maintainer chose embedded `tailscale.com/tsnet` for TCP and UDP; the decisio
 - Readiness establishes local forwarding capacity and tailnet authentication. It does not prove a particular player's grant or game application health, and it deliberately remains ready while the game sleeps so traffic can reach the sentinel. Tailnet grants/ACLs still determine which peers may connect. Missing tags, denied registration, device approval and hostname conflicts require administrator repair.
 - Upgrading from the former daemon implementation re-registers the Pod. Replace the auth key first if it was single-use. Coordinate operator and tunnel image upgrades; the new protocol-bearing port contract rejects old ambiguous entries.
 
-The disposable integration procedure in [tailscale-forwarding-integration.md](https://github.com/GameplanePanel/Gameplane/blob/master/docs/tailscale-forwarding-integration.md) covers actual tailnet TCP/UDP, denied grants, backend replacement and registration/restart outcomes. Unit transports use real local sockets; they do not establish live tailnet coverage.
+The disposable integration procedure in [tailscale-forwarding-integration.md](docs/tailscale-forwarding-integration.md) covers actual tailnet TCP/UDP, denied grants, backend replacement and registration/restart outcomes. Unit transports use real local sockets; they do not establish live tailnet coverage.
 
 ## Key Invariants
 

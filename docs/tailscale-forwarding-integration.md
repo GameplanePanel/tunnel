@@ -2,7 +2,8 @@
 
 This procedure needs a disposable Kubernetes installation and a disposable
 tailnet with two client devices. It creates real Tailscale devices and sends real
-TCP and UDP traffic. It is an integration environment for #722, not evidence
+TCP and UDP traffic. It is an integration environment for
+[Gameplane#722](https://github.com/GameplanePanel/Gameplane/issues/722), not evidence
 that a live tailnet run has passed. Ordinary CI runs the local socket and
 controller regressions without provider credentials. Follow repository policy:
 execute this in an authorized integration environment, not a local test run.
